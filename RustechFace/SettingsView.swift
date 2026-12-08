@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var found: [EspCandidate] = []
     @State private var voiceTestMsg = ""
     @State private var pcmTestMsg = ""
+    @State private var toneTestMsg = ""
     @State private var sayTrack = "1"
     @State private var shakeMs = "100"
     @State private var servoAngle = "55"
@@ -180,6 +181,16 @@ struct SettingsView: View {
                         Text(pcmTestMsg).font(.footnote).foregroundColor(.secondary)
                     }
 
+                    Button("Test tone (app → robot)") {
+                        toneTestMsg = "Ipinapadala ang test tone..."
+                        robot.testRobotTone { msg in
+                            toneTestMsg = msg
+                        }
+                    }
+                    if !toneTestMsg.isEmpty {
+                        Text(toneTestMsg).font(.footnote).foregroundColor(.secondary)
+                    }
+
                     Button("Test tone (VOICE_TEST)") {
                         voiceTestMsg = "Sinusubukan..."
                         robot.voiceTest { reply in
@@ -195,6 +206,10 @@ struct SettingsView: View {
                     }
 
                     Text("PCM (RVOX): kailangan ng firmware na may robot_voice.h (V5.6.0). Ang VOICE_TEST ay built-in test tone lang.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+
+                    Text("Wiring ng MAX98357A: BCLK=GPIO13, LRC=GPIO12, DIN=GPIO0, VIN=5V, GND=GND. Ang GPIO13 ay dating STBY ng TB6612 - i-wire ang STBY sa 3V3. Kung tahimik din ang VOICE_TEST, wiring/amp ang problema, hindi ang app.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

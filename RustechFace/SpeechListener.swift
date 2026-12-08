@@ -145,8 +145,11 @@ final class SpeechListener {
 
         if !tapInstalled {
             let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0 else {
+            var format = input.outputFormat(forBus: 0)
+            if format.sampleRate <= 0 || format.channelCount == 0 {
+                format = input.inputFormat(forBus: 0)
+            }
+            guard format.sampleRate > 0, format.channelCount > 0 else {
                 onStatus?("Mic: hinihintay ang audio input...")
                 retryEngineStart()
                 return
@@ -159,6 +162,7 @@ final class SpeechListener {
                 req?.append(buffer)
             }
             tapInstalled = true
+            onStatus?("Mic: nakikinig (\(Int(format.sampleRate)) Hz)")
         }
         if !engine.isRunning {
             engine.prepare()

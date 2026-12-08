@@ -50,6 +50,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             startRobotSpeech(clean, token: token)
             return
         }
+        if settings.robotVoice {
+            onLog?("ESP voice", "naka-pause muna ang robot voice - boses ng phone")
+        }
         startPhoneSpeech(clean, token: token)
     }
 
@@ -59,6 +62,31 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         token += 1
         robotTestResult = done
         startRobotSpeech("Kumusta! Ito ang boses ng RUSTECH robot.", token: token)
+    }
+
+    /// Test na WALANG TTS/ElevenLabs: app-generated tone lang ang ipinapadala sa TCP 8765.
+    /// Ito ang nagsasabi kung ang network/firmware/wiring ang problema (hindi ang synthesis).
+    func testRobotTone(done: ((String) -> Void)? = nil) {
+        stopAll()
+        token += 1
+        robotTestResult = done
+        robotPending = true
+        refreshSpeakingState()
+
+        let t = token
+        let tone = Pcm.sineTone()
+        onLog?("ESP voice", "test tone 660 Hz → \(settings.hostOnly):8765")
+        sendPcmToRobot(tone.littleEndianData, sampleRate: tone.sampleRate,
+                       text: "", token: t, useEleven: false, attempt: 0)
+
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, t == self.token, self.robotPending else { return }
+            self.robotPending = false
+            self.finishRobotTest("⌛ Walang sagot sa tone test. Check ang TCP 8765 / WiFi.")
+            self.refreshSpeakingState()
+        }
+        robotWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: item)
     }
 
     // MARK: - Routing
@@ -97,15 +125,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private func startRobotSpeech(_ text: String, token t: Int) {
         robotPending = true
         refreshSpeakingState()
-        if robotTestResult != nil {
-            onLog?("ESP voice", "gumagawa ng boses para sa robot...")
-        }
         armRobotWatchdog(text: text, token: t, useEleven: elevenKey() != nil)
 
         if let key = elevenKey() {
-            fetchElevenAudio(text, apiKey: key) { [weak self] data in
+            onLog?("ESP voice", "gumagawa ng boses (ElevenLabs) ...")
+            fetchElevenAudio(text, apiKey: key, timeout: 5) { [weak self] data in
                 guard let self = self, t == self.token else { return }
                 guard let data = data else {
+                    self.onLog?("ESP voice", "walang sagot ang ElevenLabs - lokal na TTS")
                     self.synthesizeAndSend(text, token: t, useEleven: true)
                     return
                 }
@@ -122,6 +149,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 }
             }
         } else {
+            onLog?("ESP voice", "gumagawa ng boses (lokal na TTS) ...")
             synthesizeAndSend(text, token: t, useEleven: false)
         }
     }
@@ -138,10 +166,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             self.fallbackToPhone(text, useEleven: useEleven, reason: "masyadong matagal ang robot voice")
         }
         robotWatchdog = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: item)
     }
 
     private func synthesizeAndSend(_ text: String, token t: Int, useEleven: Bool) {
+        activateSession()
         Pcm.synthesize(text: text, voice: pickVoice()) { [weak self] audio in
             guard let self = self, t == self.token else { return }
             guard let audio = audio else {
@@ -164,11 +193,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
             DispatchQueue.main.async {
                 guard t == self.token else { return }
-                if self.robotTestResult != nil {
-                    let seconds = Double(data.count) / (Double(rate) * 2.0)
-                    self.onLog?("ESP voice", String(format: "ipinapadala sa %@:8765 (%.1fs)",
-                                                   self.settings.hostOnly, seconds))
-                }
+                let seconds = Double(data.count) / (Double(rate) * 2.0)
+                self.onLog?("ESP voice", String(format: "PCM %.1f KB, %.1fs → %@:8765",
+                                               Double(data.count) / 1024.0, seconds,
+                                               self.settings.hostOnly))
                 self.sendPcmToRobot(data, sampleRate: rate, text: text, token: t, useEleven: useEleven, attempt: 0)
             }
         }
@@ -185,12 +213,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
             switch outcome {
             case .done:
-                let wasTest = self.robotTestResult != nil
                 self.robotWatchdog?.cancel()
                 self.robotWatchdog = nil
                 self.robotPending = false
+                self.espBlockedUntil = Date.distantPast
                 self.finishRobotTest("✅ Tumunog sa robot speaker.")
-                if wasTest { self.onLog?("ESP voice", "✅ tapos sa robot") }
+                self.onLog?("ESP voice", "✅ tapos sa robot")
                 self.refreshSpeakingState()
 
             case .notStarted(let reason, let connected):
@@ -308,7 +336,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     }
 
     /// Kinukuha ang MP3 (may cache para hindi muli-muling magbayad ng quota sa parehong linya).
-    private func fetchElevenAudio(_ text: String, apiKey: String, completion: @escaping (Data?) -> Void) {
+    private func fetchElevenAudio(_ text: String,
+                                  apiKey: String,
+                                  timeout: TimeInterval = 8,
+                                  completion: @escaping (Data?) -> Void) {
         if let cached = readCache(text) {
             completion(cached)
             return
@@ -321,7 +352,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 8
+        req.timeoutInterval = timeout
         req.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
         req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

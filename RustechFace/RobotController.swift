@@ -577,4 +577,38 @@ final class RobotController: ObservableObject {
     func testRobotVoice(done: ((String) -> Void)? = nil) {
         speaker.testRobotVoice(done: done)
     }
+
+    func testRobotTone(done: ((String) -> Void)? = nil) {
+        speaker.testRobotTone(done: done)
+    }
+
+    /// Bumabalik ang app mula background / na-grant ang permission habang bukas.
+    /// I-activate ulit ang audio at simulan ang mic kung kailangan.
+    func sceneBecameActive() {
+        let audio = AVAudioSession.sharedInstance()
+        try? audio.setCategory(.playAndRecord, mode: .default,
+                               options: [.defaultToSpeaker, .allowBluetooth])
+        try? audio.setActive(true)
+
+        if SFSpeechRecognizer.authorizationStatus() == .authorized,
+           audio.recordPermission == .granted {
+            listener.start()
+            if !speaker.isSpeaking { listener.resume() }
+        } else {
+            SFSpeechRecognizer.requestAuthorization { speechStatus in
+                audio.requestRecordPermission { micOK in
+                    DispatchQueue.main.async {
+                        if speechStatus == .authorized && micOK {
+                            self.listener.start()
+                        } else {
+                            self.setStatus("Walang mic/speech permission - i-on sa Settings > RUSTECH Face")
+                        }
+                    }
+                }
+            }
+        }
+
+        camera.start()
+        pollStatus()
+    }
 }

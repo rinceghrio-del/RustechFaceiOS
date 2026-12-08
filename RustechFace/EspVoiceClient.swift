@@ -68,7 +68,12 @@ final class EspVoiceClient {
             return
         }
 
-        let conn = NWConnection(host: NWEndpoint.Host(cleanHost), port: port, using: .tcp)
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcpOptions)
+        params.allowLocalEndpointReuse = true
+
+        let conn = NWConnection(host: NWEndpoint.Host(cleanHost), port: port, using: params)
         connection = conn
 
         var finished = false
@@ -207,7 +212,7 @@ final class EspVoiceClient {
             }
         }
 
-        arm(1.5) { .notStarted(reason: "timeout sa koneksyon", connected: connected) }
+        arm(2.5) { .notStarted(reason: "timeout sa koneksyon", connected: connected) }
         conn.start(queue: queue)
     }
 }

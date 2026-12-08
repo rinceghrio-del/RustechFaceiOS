@@ -91,10 +91,6 @@ enum Pcm {
                            completion: @escaping (PcmAudio?) -> Void) {
         let box = SynthBox()
         let synth = AVSpeechSynthesizer()
-        // Huwag gamitin ang audio session ng app (.playAndRecord + mic) para sa offline
-        // synthesis. Kapag nakabahagi ito sa session ng speech recognition, may mga iOS
-        // version na hindi tumatawag sa buffer callback -> nag-hang ang robot voice.
-        synth.usesApplicationAudioSession = false
         box.synth = synth
 
         let utterance = AVSpeechUtterance(string: text)
@@ -133,9 +129,11 @@ enum Pcm {
             lock.unlock()
             if alreadyDone { return }
 
-            // Ang huling callback ay zero-length. Suriin ito BAGO ang cast, para hindi
-            // ito mawala kahit ibang AVAudioBuffer subclass ang ipadala ng system.
-            if buffer.frameLength == 0 {
+            // Ang huling callback ay zero-length. Kailangan munang i-cast sa
+            // AVAudioPCMBuffer (ang AVAudioBuffer mismo ay walang frameLength).
+            guard let pcmBuffer = buffer as? AVAudioPCMBuffer else { return }
+
+            if pcmBuffer.frameLength == 0 {
                 lock.lock()
                 let audio = makeAudio()
                 lock.unlock()
@@ -143,7 +141,6 @@ enum Pcm {
                 return
             }
 
-            guard let pcmBuffer = buffer as? AVAudioPCMBuffer else { return }
             if let part = pcm16(pcmBuffer) {
                 lock.lock()
                 collected.append(contentsOf: part)
@@ -162,6 +159,31 @@ enum Pcm {
             finish(audio)
             synth.stopSpeaking(at: .immediate)
         }
+    }
+
+    // MARK: - Test tone
+
+    /// Simpleng sine tone para sa "Test tone (app → robot)".
+    /// Wala itong TTS o ElevenLabs, kaya sinusukat nito ang TCP 8765 + speaker
+    /// nang hiwalay sa speech synthesis.
+    static func sineTone(seconds: Double = 0.9,
+                         frequency: Double = 660,
+                         amplitude: Double = 0.35) -> PcmAudio {
+        let count = max(1, Int(Double(espSampleRate) * seconds))
+        let amp = max(0.0, min(1.0, amplitude)) * 32000.0
+        let fade = max(1, Int(Double(espSampleRate) * 0.03)) // 30 ms fade in/out
+        var samples = [Int16](repeating: 0, count: count)
+
+        for i in 0..<count {
+            let phase = 2.0 * Double.pi * frequency * Double(i) / Double(espSampleRate)
+            var envelope = 1.0
+            if i < fade { envelope = Double(i) / Double(fade) }
+            let remaining = count - i
+            if remaining < fade { envelope = min(envelope, Double(remaining) / Double(fade)) }
+            let value = sin(phase) * amp * envelope
+            samples[i] = Int16(max(-32768, min(32767, value)))
+        }
+        return PcmAudio(samples: samples, sampleRate: espSampleRate)
     }
 
     // MARK: - Helpers
