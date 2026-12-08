@@ -6,6 +6,12 @@ struct SettingsView: View {
     @Environment(\.presentationMode) var presentation
 
     @State private var pingResult = ""
+    @State private var scanBusy = false
+    @State private var found: [EspCandidate] = []
+    @State private var voiceTestMsg = ""
+    @State private var sayTrack = "1"
+    @State private var shakeMs = "100"
+    @State private var servoAngle = "55"
 
     var body: some View {
         NavigationView {
@@ -18,11 +24,13 @@ struct SettingsView: View {
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
                     }
+
                     Button("Test Ping") {
                         pingResult = "Nagpi-ping..."
                         robot.pingNow { reply in
                             if let r = reply {
-                                pingResult = "OK: \(r)"
+                                let state = EspStatus.parse(r)?.state ?? ""
+                                pingResult = state.isEmpty ? "OK: \(r)" : "OK: \(r)  (\(state))"
                             } else {
                                 pingResult = "Walang sagot. Check ang WiFi, IP, at Local Network permission."
                             }
@@ -31,6 +39,42 @@ struct SettingsView: View {
                     if !pingResult.isEmpty {
                         Text(pingResult).font(.footnote).foregroundColor(.secondary)
                     }
+
+                    HStack {
+                        Text("Estado")
+                        Spacer()
+                        Text(robot.espState.isEmpty ? (robot.espOnline ? "online" : "offline") : robot.espState)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Toggle("Auto-hanapin kapag offline", isOn: $settings.esp32AutoFind)
+
+                    Button(scanBusy ? "Hinahanap ang robot..." : "Hanapin ang robot sa WiFi") {
+                        scanBusy = true
+                        found = []
+                        robot.findRobots { list in
+                            scanBusy = false
+                            found = list
+                        }
+                    }
+                    .disabled(scanBusy)
+
+                    ForEach(found) { candidate in
+                        Button {
+                            settings.esp32Host = candidate.ip
+                            found = []
+                            pingResult = "Na-set ang IP sa \(candidate.ip)"
+                        } label: {
+                            HStack {
+                                Text(candidate.ip)
+                                Spacer()
+                                Text(candidate.state.isEmpty ? "PONG" : candidate.state)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+
                     Toggle("Baliktad ang kaliwa/kanan", isOn: $settings.flipLeftRight)
                     Toggle("Baliktad ang taas/baba (servo)", isOn: $settings.flipServo)
                 }
@@ -51,6 +95,15 @@ struct SettingsView: View {
                     }
                 }
 
+                Section(header: Text("Pit Sensor")) {
+                    Toggle("Pit sensor (butas/bangin)", isOn: $settings.pitEnabled)
+                    TextField("Sasabihin kapag may butas", text: $settings.pitPhrase)
+                    Stepper("DFPlayer track: \(settings.pitTrack)", value: $settings.pitTrack, in: 0...999)
+                    Text("Tumutugon kapag may \"PIT=L/R\" sa /ping. Ang ESP32 pa rin ang preno; ang app lang ang nagre-react.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
                 Section(header: Text("Boses")) {
                     Toggle("Mag-salita ang app (TTS)", isOn: $settings.appTtsEnabled)
                     Toggle("Gamitin ang ElevenLabs", isOn: $settings.elevenEnabled)
@@ -62,6 +115,67 @@ struct SettingsView: View {
                         .disableAutocorrection(true)
                     Button("Test boses") {
                         robot.speak("Kumusta! Ako ang RUSTECH robot.")
+                    }
+                }
+
+                Section(header: Text("Boses ng Robot (ESP32 speaker)")) {
+                    Toggle("Ipadala ang boses sa robot (TCP 8765)", isOn: $settings.robotVoice)
+
+                    Button("Test PCM sa robot") {
+                        robot.testRobotVoice()
+                    }
+
+                    Button("Test tone (VOICE_TEST)") {
+                        voiceTestMsg = "Sinusubukan..."
+                        robot.voiceTest { reply in
+                            if let r = reply, r.code == 200, r.body.hasPrefix("OK") {
+                                voiceTestMsg = "Tumunog ba? (pindutin ulit para ulitin)"
+                            } else {
+                                voiceTestMsg = "Walang sagot - tingnan ang firmware at wiring ng MAX98357A."
+                            }
+                        }
+                    }
+                    if !voiceTestMsg.isEmpty {
+                        Text(voiceTestMsg).font(.footnote).foregroundColor(.secondary)
+                    }
+
+                    Text("PCM (RVOX): kailangan ng firmware na may robot_voice.h (V5.6.0). Ang VOICE_TEST ay built-in test tone lang.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                Section(header: Text("Mga test command")) {
+                    HStack {
+                        Text("SAY")
+                        TextField("track", text: $sayTrack).keyboardType(.numberPad)
+                        Spacer()
+                        Button("Send") { robot.say(track: Int(sayTrack) ?? 1) }
+                    }
+                    HStack {
+                        Text("SHAKE")
+                        TextField("ms", text: $shakeMs).keyboardType(.numberPad)
+                        Spacer()
+                        Button("Send") { robot.shake(ms: Int(shakeMs) ?? 100) }
+                    }
+                    HStack {
+                        Text("SERVO")
+                        TextField("angle", text: $servoAngle).keyboardType(.numberPad)
+                        Spacer()
+                        Button("Send") { robot.servoOnly(Int(servoAngle) ?? 55) }
+                    }
+                    HStack {
+                        Button("WAKE") { robot.wakeRobot() }
+                        Spacer()
+                        Button("SLEEP_ON") { robot.sleepRobot(true) }
+                        Spacer()
+                        Button("SLEEP_OFF") { robot.sleepRobot(false) }
+                    }
+                    HStack {
+                        Button("NAV_LEFT") { robot.navHint("NAV_LEFT", servo: 55) }
+                        Spacer()
+                        Button("NAV_CLEAR") { robot.navHint("NAV_CLEAR", servo: 55) }
+                        Spacer()
+                        Button("NAV_RIGHT") { robot.navHint("NAV_RIGHT", servo: 55) }
                     }
                 }
 
