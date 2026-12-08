@@ -84,13 +84,36 @@ enum Pcm {
 
     /// Ginagamit ang `AVSpeechSynthesizer.write` para makuha ang audio nang HINDI tumutunog sa phone,
     /// tapos ginagawang 22050 Hz mono s16le.
+    ///
+    /// May dalawang subok: una hiwalay sa audio session ng app (`usesApplicationAudioSession = false`),
+    /// tapos gamit ang session kung walang naibigay ang una. May mga iOS version na isa lang sa dalawa
+    /// ang tumatawag sa buffer callback kapag aktibo ang mic/speech recognition.
     static func synthesize(text: String,
                            voice: AVSpeechSynthesisVoice?,
                            rate: Float = AVSpeechUtteranceDefaultSpeechRate,
                            pitch: Float = 1.0,
                            completion: @escaping (PcmAudio?) -> Void) {
+        synthesizeOnce(text: text, voice: voice, rate: rate, pitch: pitch,
+                       usesAppSession: false, timeout: 4.0) { audio in
+            if let audio = audio {
+                completion(audio)
+                return
+            }
+            synthesizeOnce(text: text, voice: voice, rate: rate, pitch: pitch,
+                           usesAppSession: true, timeout: 5.0, completion: completion)
+        }
+    }
+
+    private static func synthesizeOnce(text: String,
+                                       voice: AVSpeechSynthesisVoice?,
+                                       rate: Float,
+                                       pitch: Float,
+                                       usesAppSession: Bool,
+                                       timeout: TimeInterval,
+                                       completion: @escaping (PcmAudio?) -> Void) {
         let box = SynthBox()
         let synth = AVSpeechSynthesizer()
+        synth.usesApplicationAudioSession = usesAppSession
         box.synth = synth
 
         let utterance = AVSpeechUtterance(string: text)
@@ -150,8 +173,8 @@ enum Pcm {
         }
 
         // Proteksyon: kung hindi dumating ang zero-length callback, huwag hayaang
-        // mag-hang nang 30s ang buong app bago mag-fallback sa boses ng phone.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0) {
+        // mag-hang nang matagal bago mag-fallback sa boses ng phone o sa ikalawang subok.
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
             lock.lock()
             if finished { lock.unlock(); return }
             let audio = makeAudio()

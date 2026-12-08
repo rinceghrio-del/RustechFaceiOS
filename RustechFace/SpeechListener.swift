@@ -15,6 +15,9 @@ final class SpeechListener {
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// Kailangang i-retain ang recognizer habang tumatakbo ang task - kung hindi,
+    /// puwedeng mawala ito at tumigil ang partial results.
+    private var recognizer: SFSpeechRecognizer?
     private let lock = NSLock()
     private var silenceTimer: Timer?
     private var lastText = ""
@@ -84,6 +87,7 @@ final class SpeechListener {
         req.shouldReportPartialResults = true
         lock.lock(); request = req; lock.unlock()
 
+        self.recognizer = recognizer
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self = self, gen == self.generation else { return }

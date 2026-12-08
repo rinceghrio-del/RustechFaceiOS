@@ -166,7 +166,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             self.fallbackToPhone(text, useEleven: useEleven, reason: "masyadong matagal ang robot voice")
         }
         robotWatchdog = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25.0, execute: item)
     }
 
     private func synthesizeAndSend(_ text: String, token t: Int, useEleven: Bool) {
