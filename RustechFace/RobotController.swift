@@ -271,7 +271,7 @@ final class RobotController: ObservableObject {
     private func reactToPit(_ side: String) {
         let previous = outputServoAngle >= 0 ? outputServoAngle : servoMaxAngle / 2
         outputServoAngle = pitLookDownAngle
-        esp.servoOnly(Int(pitLookDownAngle))
+        esp.servoOnly(angle: Int(pitLookDownAngle))
 
         forcedMoodUntil = Date().addingTimeInterval(9.0) // pangkaligtasan, tulad ng Android
         setMood(.alert)
@@ -300,7 +300,7 @@ final class RobotController: ObservableObject {
 
             self.forcedMoodUntil = Date.distantPast
             self.outputServoAngle = previous
-            self.esp.servoOnly(Int(previous.rounded()))
+            self.esp.servoOnly(angle: Int(previous.rounded()))
             self.setStatus("Handa na")
         }
     }
@@ -539,7 +539,7 @@ final class RobotController: ObservableObject {
 
     func servoOnly(_ angle: Int) {
         outputServoAngle = Float(min(max(angle, 0), 110))
-        esp.servoOnly(angle)
+        esp.servoOnly(angle: angle)
     }
 
     func wakeRobot() {
