@@ -109,11 +109,7 @@ enum Pcm {
         synthesizer.write(utterance) { buffer in
             if finished { return }
 
-            // Ang write() callback ay AVAudioBuffer; ang frameLength/format ay nasa
-            // AVAudioPCMBuffer, kaya i-cast muna bago ito gamitin.
-            guard let pcmBuffer = buffer as? AVAudioPCMBuffer else { return }
-
-            if pcmBuffer.frameLength == 0 {
+            if buffer.frameLength == 0 {
                 finished = true
                 box.synth = nil // tapos na - bitawan ang synthesizer
                 var samples = collected
@@ -125,8 +121,9 @@ enum Pcm {
                 return
             }
 
-            if sourceRate == 0 { sourceRate = pcmBuffer.format.sampleRate }
-            if let part = pcm16(pcmBuffer) {
+            if sourceRate == 0 { sourceRate = buffer.format.sampleRate }
+            // Ang write() callback ay AVAudioBuffer; ang totoong laman ay AVAudioPCMBuffer.
+            if let pcmBuffer = buffer as? AVAudioPCMBuffer, let part = pcm16(pcmBuffer) {
                 collected.append(contentsOf: part)
             }
         }
