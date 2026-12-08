@@ -25,6 +25,8 @@ final class RobotController: ObservableObject {
     @Published var espOnline: Bool = false
     @Published var espState: String = ""
     @Published var espSleeping: Bool = false
+    /// Galing sa `/ping` (`VOX=1`): may PCM voice module (robot_voice.h) ang firmware.
+    @Published var espVoiceReady: Bool = false
     @Published var voiceLog: [LogEntry] = []
 
     private var started = false
@@ -156,6 +158,7 @@ final class RobotController: ObservableObject {
                 self.espOnline = false
                 self.espState = ""
                 self.espSleeping = false
+                self.espVoiceReady = false
                 self.pingFailCount += 1
                 if self.pingFailCount >= 8 { self.maybeAutoFind() }
                 return
@@ -168,6 +171,7 @@ final class RobotController: ObservableObject {
             let wasSleeping = self.espSleeping
             self.espState = status.state
             self.espSleeping = status.sleeping
+            self.espVoiceReady = status.voiceReady
 
             // Edge-trigger lang (tulad ng Android): huwag ulit-ulitin habang tulog pa.
             if status.sleeping && !wasSleeping {
@@ -560,7 +564,7 @@ final class RobotController: ObservableObject {
         esp.voiceTest(done: done)
     }
 
-    func testRobotVoice() {
-        speaker.testRobotVoice()
+    func testRobotVoice(done: ((String) -> Void)? = nil) {
+        speaker.testRobotVoice(done: done)
     }
 }

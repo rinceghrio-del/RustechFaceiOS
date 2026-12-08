@@ -25,6 +25,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private var speaking = false
     private var token = 0
     private var espBlockedUntil = Date.distantPast
+    /// Callback para sa "Test PCM sa robot" - para may makikitang resulta sa Settings.
+    private var robotTestResult: ((String) -> Void)?
 
     init(settings: Settings) {
         self.settings = settings
@@ -52,9 +54,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     }
 
     /// Para sa "Test PCM" button - pilitin ang robot speaker kahit naka-OFF ang setting.
-    func testRobotVoice() {
+    func testRobotVoice(done: ((String) -> Void)? = nil) {
         stopAll()
         token += 1
+        robotTestResult = done
         startRobotSpeech("Kumusta! Ito ang boses ng RUSTECH robot.", token: token)
     }
 
@@ -128,6 +131,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             guard let self = self, t == self.token, self.robotPending else { return }
             self.robotPending = false
             self.espBlockedUntil = Date().addingTimeInterval(10)
+            self.finishRobotTest("⌛ Masyadong matagal ang robot voice. Boses muna sa phone.")
             self.fallbackToPhone(text, useEleven: useEleven, reason: "masyadong matagal ang robot voice")
         }
         robotWatchdog = item
@@ -140,6 +144,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             guard let audio = audio else {
                 self.robotPending = false
                 self.espBlockedUntil = Date().addingTimeInterval(30)
+                self.finishRobotTest("❌ Walang nagawang audio para sa robot. Boses muna sa phone.")
                 self.fallbackToPhone(text, useEleven: useEleven, reason: "walang nagawang audio")
                 return
             }
@@ -175,6 +180,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 self.robotWatchdog?.cancel()
                 self.robotWatchdog = nil
                 self.robotPending = false
+                self.finishRobotTest("✅ Tumunog sa robot speaker.")
                 self.refreshSpeakingState()
 
             case .notStarted(let reason, let connected):
@@ -182,6 +188,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                     // Talagang hindi maabot ang ESP32 - boses ng phone muna, subukan ulit pagkalipas ng 30s.
                     self.espBlockedUntil = Date().addingTimeInterval(30)
                     self.robotPending = false
+                    self.finishRobotTest("❌ Hindi maabot ang ESP32 voice (\(reason)). Boses muna sa phone.")
                     self.fallbackToPhone(text, useEleven: useEleven,
                                          reason: "hindi maabot ang ESP32 voice (\(reason))")
                 } else if attempt < 2 {
@@ -194,6 +201,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 } else {
                     // Naabot ang ESP32 pero hindi natanggap ang RVOX (hal. lumang firmware).
                     // Huwag hayaang tahimik ang app - lumipat sa boses ng phone.
+                    self.finishRobotTest("❌ Naabot ang ESP32 pero hindi tumanggap ng RVOX (\(reason)). Boses muna sa phone.")
                     self.fallbackToPhone(text, useEleven: useEleven,
                                          reason: "hindi sinuportahan ng robot voice (\(reason))")
                 }
@@ -202,6 +210,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 self.robotWatchdog?.cancel()
                 self.robotWatchdog = nil
                 self.robotPending = false
+                self.finishRobotTest("⚠️ Naputol ang robot voice: \(reason)")
                 self.onLog?("ESP voice", "naputol: \(reason)")
                 self.refreshSpeakingState()
             }
@@ -219,6 +228,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         } else {
             speakLocal(text)
         }
+    }
+
+    /// Isang beses lang i-report ang resulta ng "Test PCM sa robot".
+    private func finishRobotTest(_ message: String) {
+        guard let done = robotTestResult else { return }
+        robotTestResult = nil
+        done(message)
     }
 
     // MARK: - ElevenLabs (phone)
@@ -370,6 +386,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private func stopAll() {
         robotWatchdog?.cancel()
         robotWatchdog = nil
+        robotTestResult = nil
         elevenPending = false
         robotPending = false
         currentUtterance = nil

@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var scanBusy = false
     @State private var found: [EspCandidate] = []
     @State private var voiceTestMsg = ""
+    @State private var pcmTestMsg = ""
     @State private var sayTrack = "1"
     @State private var shakeMs = "100"
     @State private var servoAngle = "55"
@@ -128,8 +129,21 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
 
+                    HStack {
+                        Text("Voice module (VOX=1)")
+                        Spacer()
+                        Text(robot.espVoiceReady ? "May voice module" : "Wala / hindi nakita")
+                            .foregroundColor(robot.espVoiceReady ? .green : .secondary)
+                    }
+
                     Button("Test PCM sa robot") {
-                        robot.testRobotVoice()
+                        pcmTestMsg = "Ipinapadala sa robot..."
+                        robot.testRobotVoice { msg in
+                            pcmTestMsg = msg
+                        }
+                    }
+                    if !pcmTestMsg.isEmpty {
+                        Text(pcmTestMsg).font(.footnote).foregroundColor(.secondary)
                     }
 
                     Button("Test tone (VOICE_TEST)") {
