@@ -15,6 +15,7 @@ final class Settings: ObservableObject {
     @Published var elevenVoiceId: String { didSet { store.set(elevenVoiceId, forKey: "elevenlabs_voice_id") } }
     @Published var robotVoice: Bool { didSet { store.set(robotVoice, forKey: "robot_voice") } }
     @Published var showCamera: Bool { didSet { store.set(showCamera, forKey: "show_camera") } }
+    @Published var cameraMirrored: Bool { didSet { store.set(cameraMirrored, forKey: "camera_mirrored") } }
     @Published var flipLeftRight: Bool { didSet { store.set(flipLeftRight, forKey: "flip_lr") } }
     @Published var flipServo: Bool { didSet { store.set(flipServo, forKey: "flip_servo") } }
     @Published var closeRatio: Double { didSet { store.set(closeRatio, forKey: "close_face_ratio") } }
@@ -36,6 +37,7 @@ final class Settings: ObservableObject {
         elevenVoiceId = d.string(forKey: "elevenlabs_voice_id") ?? Settings.defaultVoiceId
         robotVoice = d.object(forKey: "robot_voice") as? Bool ?? false
         showCamera = d.object(forKey: "show_camera") as? Bool ?? false
+        cameraMirrored = d.object(forKey: "camera_mirrored") as? Bool ?? true // default ng iPhone front camera
         flipLeftRight = d.object(forKey: "flip_lr") as? Bool ?? false
         flipServo = d.object(forKey: "flip_servo") as? Bool ?? false
         closeRatio = d.object(forKey: "close_face_ratio") as? Double ?? 0.40

@@ -12,7 +12,9 @@ struct ContentView: View {
             Color.black.ignoresSafeArea()
 
             if settings.showCamera {
-                CameraPreview(session: camera.session, orientation: camera.videoOrientation)
+                CameraPreview(session: camera.session,
+                              orientation: camera.videoOrientation,
+                              mirrored: settings.cameraMirrored)
                     .ignoresSafeArea()
             } else {
                 RoboEyesView(mood: robot.mood)

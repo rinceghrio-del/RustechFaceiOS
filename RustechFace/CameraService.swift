@@ -105,7 +105,7 @@ final class CameraService: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             return
         }
 
-        let faces: [VNFaceObservation] = (request.results as? [VNFaceObservation]) ?? []
+        let faces: [VNFaceObservation] = request.results ?? []
         var result: CGRect? = nil
         if let biggest = faces.max(by: { $0.boundingBox.width < $1.boundingBox.width }) {
             let b = biggest.boundingBox // Vision: normalized, origin sa ibabang-kaliwa
@@ -128,18 +128,30 @@ final class PreviewUIView: UIView {
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let orientation: AVCaptureVideoOrientation
+    /// true = salamin (mirror) ang preview, tulad ng default ng front camera.
+    let mirrored: Bool
 
     func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
         view.backgroundColor = .black
         view.previewLayer.session = session
         view.previewLayer.videoGravity = .resizeAspectFill
+        if let conn = view.previewLayer.connection {
+            conn.automaticallyAdjustsVideoMirroring = false
+            if conn.isVideoMirroringSupported { conn.isVideoMirrored = mirrored }
+        }
         return view
     }
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
-        if let conn = uiView.previewLayer.connection, conn.isVideoOrientationSupported {
-            conn.videoOrientation = orientation
+        if let conn = uiView.previewLayer.connection {
+            if conn.isVideoOrientationSupported {
+                conn.videoOrientation = orientation
+            }
+            if conn.isVideoMirroringSupported {
+                conn.automaticallyAdjustsVideoMirroring = false
+                conn.isVideoMirrored = mirrored
+            }
         }
     }
 }

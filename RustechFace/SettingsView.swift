@@ -81,6 +81,10 @@ struct SettingsView: View {
 
                 Section(header: Text("Face tracking")) {
                     Toggle("Ipakita ang camera (imbes na mata)", isOn: $settings.showCamera)
+                    Toggle("Baliktad ang camera (mirror)", isOn: $settings.cameraMirrored)
+                    Text("Preview lang ito ng iPhone camera. Kung baliktad ang IKOT ng robot (kaliwa/kanan), gamitin ang \"Baliktad ang kaliwa/kanan\" sa itaas.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     VStack(alignment: .leading) {
                         Text("Masyadong malapit (BACKWARD): \(String(format: "%.2f", settings.closeRatio))")
                         Slider(value: $settings.closeRatio, in: 0.20...0.80)
