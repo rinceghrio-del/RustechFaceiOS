@@ -1,4 +1,4 @@
-# RUSTECH Face (iOS) — Phase 1
+# RUSTECH Face (iOS) — Phase 1 + 2B
 
 iOS port ng RUSTECH_APP_ESP32 para gawing "mukha" ng robot ang iPhone 8.
 Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang Sideloadly.
@@ -12,7 +12,15 @@ Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang
 - TTS: ElevenLabs na may fallback sa lokal na iOS TTS
 - Voice Log, Settings (IP, ElevenLabs key / voice ID, thresholds, flip L/R, flip servo, ipakita ang camera)
 
-## Hindi pa kasama (Phase 2)
+## Phase 2B — Buong ESP32 protocol (kasama na)
+- **Heartbeat / estado**: `/ping` kada 1s; sinusuri ang `PONG|<STATE>[|PIT=L]` (`MOVING`, `SLEEPING_*`, atbp.) at ang sleep state ng ESP32.
+- **Auto-hanap ng robot**: kapag ~8 beses walang sagot, ini-scan ang local subnet (48 sabay, `/ping` -> `PONG` lang ang tinatanggap). Kung isa lang ang nakita, awtomatikong napapalitan ang IP; may backoff na 60s -> 600s.
+- **PIT sensor (butas/bangin)**: hiwalay na 400ms poll; rising-edge lang ang nagti-trigger; servo 15 (tingin sa baba), alert eyes, sasabihin ang `pitPhrase` (o DFPlayer track kapag OFF ang app TTS), tapos babalik sa mukha pagkatapos ng >=3.5s at ng pagsasalita. May 6s cooldown at 9s safety window kung saan hindi makikialam ang face tracking.
+- **Mga command**: `SAY&track`, `SHAKE&ms`, `SERVO&servo`, `WAKE`, `SLEEP_ON` / `SLEEP_OFF`, `NAV_LEFT` / `NAV_RIGHT` / `NAV_BACK` / `NAV_CLEAR` (+ servo), `VOICE_TEST`.
+- **Boses sa robot speaker (TCP 8765)**: ElevenLabs MP3 (may disk cache) o lokal na iOS TTS -> 22050 Hz mono s16le -> `RVOX` header; hinihintay ang `'K'` at `'D'`. Kung hindi maabot ang ESP32, babalik muna sa boses ng phone (30s block bago subukan ulit).
+- **Settings**: Test Ping na may estado, "Hanapin ang robot sa WiFi" (tappable results), auto-find toggle, PIT settings, robot-voice toggle, test PCM / VOICE_TEST, at mga test button ng SAY / SHAKE / SERVO / WAKE / SLEEP / NAV.
+
+## Hindi pa kasama (Phase 2C / 2D)
 Face enroll/recognition + greeting tracks, YOLO / Camera Nav (obstacle), Gemini, head scan, take-a-picture, Vosk offline.
 
 ## Paano i-build
