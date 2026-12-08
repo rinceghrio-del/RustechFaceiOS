@@ -97,6 +97,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private func startRobotSpeech(_ text: String, token t: Int) {
         robotPending = true
         refreshSpeakingState()
+        if robotTestResult != nil {
+            onLog?("ESP voice", "gumagawa ng boses para sa robot...")
+        }
         armRobotWatchdog(text: text, token: t, useEleven: elevenKey() != nil)
 
         if let key = elevenKey() {
@@ -161,6 +164,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
             DispatchQueue.main.async {
                 guard t == self.token else { return }
+                if self.robotTestResult != nil {
+                    let seconds = Double(data.count) / (Double(rate) * 2.0)
+                    self.onLog?("ESP voice", String(format: "ipinapadala sa %@:8765 (%.1fs)",
+                                                   self.settings.hostOnly, seconds))
+                }
                 self.sendPcmToRobot(data, sampleRate: rate, text: text, token: t, useEleven: useEleven, attempt: 0)
             }
         }
@@ -177,10 +185,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
             switch outcome {
             case .done:
+                let wasTest = self.robotTestResult != nil
                 self.robotWatchdog?.cancel()
                 self.robotWatchdog = nil
                 self.robotPending = false
                 self.finishRobotTest("✅ Tumunog sa robot speaker.")
+                if wasTest { self.onLog?("ESP voice", "✅ tapos sa robot") }
                 self.refreshSpeakingState()
 
             case .notStarted(let reason, let connected):
@@ -254,7 +264,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 20
+        req.timeoutInterval = 8
         req.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
         req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -311,7 +321,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 20
+        req.timeoutInterval = 8
         req.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
         req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -9,6 +9,8 @@ final class SpeechListener {
 
     var onUtterance: ((String) -> Void)?
     var onStatus: ((String) -> Void)?
+    /// Live na naririnig (partial transcript) - para makita kung gumagana ang mic.
+    var onPartial: ((String) -> Void)?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -21,6 +23,8 @@ final class SpeechListener {
     private var paused = false
     private var tapInstalled = false
     private var lastLocaleUsed = ""
+    private var lastErrorText = ""
+    private var retryScheduled = false
 
     func start() {
         guard !running else { return }
@@ -38,6 +42,7 @@ final class SpeechListener {
         task = nil
         lock.lock(); request?.endAudio(); request = nil; lock.unlock()
         lastText = ""
+        onPartial?("")
         stopEngine()
     }
 
@@ -84,12 +89,15 @@ final class SpeechListener {
                 guard let self = self, gen == self.generation else { return }
                 if let result = result {
                     self.lastText = result.bestTranscription.formattedString
+                    self.lastErrorText = ""
+                    self.onPartial?(self.lastText)
                     if result.isFinal {
                         self.finishUtterance()
                     } else {
                         self.armSilenceTimer()
                     }
-                } else if error != nil {
+                } else if let error = error {
+                    self.reportSpeechError(error)
                     self.finishUtterance()
                 }
             }
@@ -111,6 +119,7 @@ final class SpeechListener {
 
         let text = lastText.trimmingCharacters(in: .whitespacesAndNewlines)
         lastText = ""
+        onPartial?("")
 
         generation += 1 // ibasura ang mga susunod na callback ng lumang task
         task?.cancel()
@@ -126,11 +135,20 @@ final class SpeechListener {
     }
 
     private func startEngineIfNeeded() {
+        // I-activate ulit ang session: may mga pagkakataon na na-deactivate ito
+        // pagkatapos ng permission dialog / tawag / background, at 0 Hz ang input
+        // format - kaya tahimik na hindi nakikinig ang app.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default,
+                                  options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true)
+
         if !tapInstalled {
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0 else {
-                onStatus?("Mic: hindi pa handa ang audio input")
+                onStatus?("Mic: hinihintay ang audio input...")
+                retryEngineStart()
                 return
             }
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
@@ -148,8 +166,28 @@ final class SpeechListener {
                 try engine.start()
             } catch {
                 onStatus?("Audio engine error: \(error.localizedDescription)")
+                retryEngineStart()
             }
         }
+    }
+
+    /// Paulit-ulit na subok hanggang maging handa ang mic (hal. bagong grant ng permission).
+    private func retryEngineStart() {
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self = self else { return }
+            self.retryScheduled = false
+            guard self.running, !self.paused else { return }
+            self.startEngineIfNeeded()
+        }
+    }
+
+    private func reportSpeechError(_ error: Error) {
+        let message = "Speech: \(error.localizedDescription)"
+        guard message != lastErrorText else { return }
+        lastErrorText = message
+        onStatus?(message)
     }
 
     private func stopEngine() {

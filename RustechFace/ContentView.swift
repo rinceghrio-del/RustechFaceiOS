@@ -21,7 +21,7 @@ struct ContentView: View {
                     .ignoresSafeArea()
             }
 
-            VStack {
+            VStack(spacing: 4) {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(robot.espOnline ? Color.green : Color.red)
@@ -40,6 +40,20 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+
+                if !robot.heardText.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "mic.fill")
+                            .font(.caption2)
+                        Text(robot.heardText)
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                }
+
                 Spacer()
             }
         }

@@ -90,11 +90,12 @@ enum Pcm {
                            pitch: Float = 1.0,
                            completion: @escaping (PcmAudio?) -> Void) {
         let box = SynthBox()
-        box.synth = AVSpeechSynthesizer()
-        guard let synthesizer = box.synth else {
-            DispatchQueue.main.async { completion(nil) }
-            return
-        }
+        let synth = AVSpeechSynthesizer()
+        // Huwag gamitin ang audio session ng app (.playAndRecord + mic) para sa offline
+        // synthesis. Kapag nakabahagi ito sa session ng speech recognition, may mga iOS
+        // version na hindi tumatawag sa buffer callback -> nag-hang ang robot voice.
+        synth.usesApplicationAudioSession = false
+        box.synth = synth
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
@@ -102,33 +103,64 @@ enum Pcm {
         utterance.pitchMultiplier = max(0.5, min(2.0, pitch))
         utterance.volume = 1.0
 
+        let lock = NSLock()
         var collected: [Int16] = []
         var sourceRate: Double = 0
         var finished = false
 
-        synthesizer.write(utterance) { buffer in
-            if finished { return }
+        func makeAudio() -> PcmAudio? {
+            var samples = collected
+            if sourceRate > 0, abs(sourceRate - Double(espSampleRate)) >= 1 {
+                samples = resampleLinear(samples, from: sourceRate, to: Double(espSampleRate))
+            }
+            return samples.isEmpty ? nil : PcmAudio(samples: samples, sampleRate: espSampleRate)
+        }
 
-            // Ang write() callback ay AVAudioBuffer; ang frameLength/format ay nasa
-            // AVAudioPCMBuffer, kaya i-cast muna bago ito gamitin.
-            guard let pcmBuffer = buffer as? AVAudioPCMBuffer else { return }
+        func finish(_ audio: PcmAudio?) {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            DispatchQueue.main.async {
+                box.synth = nil
+                completion(audio)
+            }
+        }
 
-            if pcmBuffer.frameLength == 0 {
-                finished = true
-                box.synth = nil // tapos na - bitawan ang synthesizer
-                var samples = collected
-                if sourceRate > 0, abs(sourceRate - Double(espSampleRate)) >= 1 {
-                    samples = resampleLinear(samples, from: sourceRate, to: Double(espSampleRate))
-                }
-                let audio = samples.isEmpty ? nil : PcmAudio(samples: samples, sampleRate: espSampleRate)
-                DispatchQueue.main.async { completion(audio) }
+        synth.write(utterance) { buffer in
+            lock.lock()
+            let alreadyDone = finished
+            lock.unlock()
+            if alreadyDone { return }
+
+            // Ang huling callback ay zero-length. Suriin ito BAGO ang cast, para hindi
+            // ito mawala kahit ibang AVAudioBuffer subclass ang ipadala ng system.
+            if buffer.frameLength == 0 {
+                lock.lock()
+                let audio = makeAudio()
+                lock.unlock()
+                finish(audio)
                 return
             }
 
-            if sourceRate == 0 { sourceRate = pcmBuffer.format.sampleRate }
+            guard let pcmBuffer = buffer as? AVAudioPCMBuffer else { return }
             if let part = pcm16(pcmBuffer) {
+                lock.lock()
                 collected.append(contentsOf: part)
+                if sourceRate == 0 { sourceRate = pcmBuffer.format.sampleRate }
+                lock.unlock()
             }
+        }
+
+        // Proteksyon: kung hindi dumating ang zero-length callback, huwag hayaang
+        // mag-hang nang 30s ang buong app bago mag-fallback sa boses ng phone.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0) {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            let audio = makeAudio()
+            lock.unlock()
+            finish(audio)
+            synth.stopSpeaking(at: .immediate)
         }
     }
 

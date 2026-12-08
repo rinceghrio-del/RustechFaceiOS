@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import Speech
 
 struct SettingsView: View {
     @EnvironmentObject var robot: RobotController
@@ -13,6 +15,28 @@ struct SettingsView: View {
     @State private var sayTrack = "1"
     @State private var shakeMs = "100"
     @State private var servoAngle = "55"
+
+    /// Simpleng diagnostic: nakabukas ba ang mic at speech recognition?
+    private var permissionSummary: String {
+        let mic: String
+        switch AVAudioSession.sharedInstance().recordPermission {
+        case .granted: mic = "Mic OK"
+        case .denied: mic = "Mic DENIED"
+        case .undetermined: mic = "Mic ?"
+        @unknown default: mic = "Mic ?"
+        }
+
+        let speech: String
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: speech = "Speech OK"
+        case .denied: speech = "Speech DENIED"
+        case .restricted: speech = "Speech restricted"
+        case .notDetermined: speech = "Speech ?"
+        @unknown default: speech = "Speech ?"
+        }
+
+        return "\(mic) · \(speech)"
+    }
 
     var body: some View {
         NavigationView {
@@ -110,6 +134,16 @@ struct SettingsView: View {
                 }
 
                 Section(header: Text("Boses")) {
+                    HStack {
+                        Text("Mic / Speech")
+                        Spacer()
+                        Text(permissionSummary)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    Text("Ang speech recognition at ElevenLabs ay kailangan ng internet. Kung naka-connect sa WiFi ng ESP32 (walang internet), i-ON ang Cellular Data o kumonek sa WiFi na may internet.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     Toggle("Mag-salita ang app (TTS)", isOn: $settings.appTtsEnabled)
                     Toggle("Gamitin ang ElevenLabs", isOn: $settings.elevenEnabled)
                     SecureField("ElevenLabs API key", text: $settings.elevenKey)

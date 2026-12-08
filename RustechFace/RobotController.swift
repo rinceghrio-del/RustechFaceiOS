@@ -28,6 +28,8 @@ final class RobotController: ObservableObject {
     /// Galing sa `/ping` (`VOX=1`): may PCM voice module (robot_voice.h) ang firmware.
     @Published var espVoiceReady: Bool = false
     @Published var voiceLog: [LogEntry] = []
+    /// Live na naririnig ng mic (partial) - para makita kung gumagana ang speech input.
+    @Published var heardText: String = ""
 
     private var started = false
     private var pingTimer: Timer?
@@ -88,7 +90,14 @@ final class RobotController: ObservableObject {
         speaker.onSpeakingChanged = { [weak self] speaking in self?.speakingChanged(speaking) }
         speaker.onLog = { [weak self] a, b in self?.addLog(a, b) }
         listener.onUtterance = { [weak self] text in self?.handleUtterance(text) }
-        listener.onStatus = { [weak self] text in self?.setStatus(text) }
+        listener.onStatus = { [weak self] text in
+            self?.setStatus(text)
+            if text.hasPrefix("Speech:") || text.hasPrefix("Audio engine")
+                || text.hasPrefix("Walang speech") || text.hasPrefix("Mic:") {
+                self?.addLog("mic/speech", text)
+            }
+        }
+        listener.onPartial = { [weak self] text in self?.heardText = text }
     }
 
     // MARK: - Startup
@@ -428,6 +437,7 @@ final class RobotController: ObservableObject {
     }
 
     private func handleUtterance(_ raw: String) {
+        heardText = ""
         let heard = normalize(raw)
         guard !heard.isEmpty else { return }
 
