@@ -19,8 +19,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private let espVoice = EspVoiceClient()
     private var robotWatchdog: DispatchWorkItem?
     private var player: AVAudioPlayer?
+    private var playerURL: URL?
     private var currentUtterance: AVSpeechUtterance?
-    private var elevenPending = false
+    private var remotePending = false
     private var robotPending = false
     private var speaking = false
     private var token = 0
@@ -95,6 +96,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         activateSession()
         if let key = elevenKey() {
             speakEleven(text, apiKey: key, token: t)
+        } else if settings.freeTagalogVoice {
+            speakGoogle(text, token: t)
         } else {
             speakLocal(text)
         }
@@ -147,6 +150,17 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                         }
                     }
                 }
+            }
+        } else if settings.freeTagalogVoice {
+            onLog?("ESP voice", "gumagawa ng boses (Google Tagalog) ...")
+            fetchGooglePcm(text) { [weak self] audio in
+                guard let self = self, t == self.token else { return }
+                guard let audio = audio else {
+                    self.onLog?("ESP voice", "bigo ang Google TTS - lokal na TTS")
+                    self.synthesizeAndSend(text, token: t, useEleven: false)
+                    return
+                }
+                self.dispatchToRobot(audio, text: text, token: t, useEleven: false)
             }
         } else {
             onLog?("ESP voice", "gumagawa ng boses (lokal na TTS) ...")
@@ -275,16 +289,140 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         done(message)
     }
 
+    // MARK: - Libreng Tagalog TTS (Google Translate voice)
+
+    /// Walang Filipino voice ang iPhone (`AVSpeechSynthesisVoice`), kaya ang lokal na TTS
+    /// ay English ang bigkas sa Tagalog ("foreigner" accent). Ito ang libreng Tagalog voice
+    /// kapag walang ElevenLabs API key.
+    private func speakGoogle(_ text: String, token t: Int) {
+        remotePending = true
+        refreshSpeakingState()
+        onLog?("Google TTS", "gumagawa ng boses ...")
+
+        fetchGooglePcm(text) { [weak self] audio in
+            guard let self = self, t == self.token else { return }
+            self.remotePending = false
+            guard let audio = audio else {
+                self.onLog?("Google TTS", "bigo - lokal na TTS (English accent)")
+                self.speakLocal(text)
+                return
+            }
+            self.playPcm(audio, text: text, token: t)
+        }
+    }
+
+    private func playPcm(_ audio: PcmAudio, text: String, token t: Int) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rustech-tts-\(UUID().uuidString).wav")
+        do {
+            try Pcm.wavData(audio).write(to: url)
+            let p = try AVAudioPlayer(contentsOf: url)
+            p.delegate = self
+            p.volume = 1.0
+            p.prepareToPlay()
+            playerURL = url
+            player = p
+            p.play()
+            refreshSpeakingState()
+        } catch {
+            onLog?("Google TTS", "playback error: \(error.localizedDescription)")
+            speakLocal(text)
+        }
+    }
+
+    /// Hinahati ang mahabang linya dahil ~200 characters lang ang limit ng Google TTS.
+    private func googleChunks(_ text: String, maxLength: Int = 180) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for word in text.split(separator: " ", omittingEmptySubsequences: true) {
+            let w = String(word)
+            if current.isEmpty {
+                current = w
+            } else if current.count + 1 + w.count <= maxLength {
+                current += " " + w
+            } else {
+                result.append(current)
+                current = w
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    private func fetchGooglePcm(_ text: String, completion: @escaping (PcmAudio?) -> Void) {
+        let parts = googleChunks(text)
+        guard !parts.isEmpty else {
+            completion(nil)
+            return
+        }
+
+        var samples: [Int16] = []
+        var rate = Pcm.espSampleRate
+
+        func next(_ index: Int) {
+            guard index < parts.count else {
+                completion(samples.isEmpty ? nil : PcmAudio(samples: samples, sampleRate: rate))
+                return
+            }
+            fetchGoogleChunk(parts[index]) { data in
+                guard let data = data, data.count > 512 else {
+                    completion(nil)
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let audio = Pcm.decodeMP3(data)
+                    DispatchQueue.main.async {
+                        guard let audio = audio else {
+                            completion(nil)
+                            return
+                        }
+                        samples.append(contentsOf: audio.samples)
+                        rate = audio.sampleRate
+                        next(index + 1)
+                    }
+                }
+            }
+        }
+        next(0)
+    }
+
+    private func fetchGoogleChunk(_ text: String, completion: @escaping (Data?) -> Void) {
+        var comps = URLComponents(string: "https://translate.google.com/translate_tts")
+        comps?.queryItems = [
+            URLQueryItem(name: "ie", value: "UTF-8"),
+            URLQueryItem(name: "q", value: text),
+            URLQueryItem(name: "tl", value: "tl"),          // Filipino/Tagalog
+            URLQueryItem(name: "client", value: "tw-ob"),
+            URLQueryItem(name: "ttsspeed", value: "1")
+        ]
+        guard let url = comps?.url else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+                     forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            let ok = error == nil
+                && (response as? HTTPURLResponse)?.statusCode == 200
+                && (data?.count ?? 0) > 512
+            DispatchQueue.main.async { completion(ok ? data : nil) }
+        }.resume()
+    }
+
     // MARK: - ElevenLabs (phone)
 
     private func speakEleven(_ text: String, apiKey: String, token t: Int) {
-        elevenPending = true
+        remotePending = true
         refreshSpeakingState()
 
         let voice = elevenVoice()
 
         guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voice)") else {
-            elevenPending = false
+            remotePending = false
             onLog?("ElevenLabs TTS", "Mali ang voice ID - fallback sa lokal na TTS")
             speakLocal(text)
             return
@@ -306,7 +444,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self, t == self.token else { return }
-                self.elevenPending = false
+                self.remotePending = false
 
                 if let error = error {
                     self.onLog?("ElevenLabs TTS", "HTTP FAILED: \(error.localizedDescription) - fallback sa lokal na TTS")
@@ -428,18 +566,26 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         robotWatchdog?.cancel()
         robotWatchdog = nil
         robotTestResult = nil
-        elevenPending = false
+        remotePending = false
         robotPending = false
         currentUtterance = nil
         synth.stopSpeaking(at: .immediate)
         player?.stop()
         player = nil
+        removePlayerFile()
         espVoice.cancel()
         refreshSpeakingState()
     }
 
+    private func removePlayerFile() {
+        if let url = playerURL {
+            try? FileManager.default.removeItem(at: url)
+            playerURL = nil
+        }
+    }
+
     private func refreshSpeakingState() {
-        let now = (currentUtterance != nil) || elevenPending || robotPending || (player != nil)
+        let now = (currentUtterance != nil) || remotePending || robotPending || (player != nil)
         if now != speaking {
             speaking = now
             onSpeakingChanged?(now)
@@ -466,14 +612,20 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
     func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async {
-            if p === self.player { self.player = nil }
+            if p === self.player {
+                self.player = nil
+                self.removePlayerFile()
+            }
             self.refreshSpeakingState()
         }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ p: AVAudioPlayer, error: Error?) {
         DispatchQueue.main.async {
-            if p === self.player { self.player = nil }
+            if p === self.player {
+                self.player = nil
+                self.removePlayerFile()
+            }
             self.refreshSpeakingState()
         }
     }

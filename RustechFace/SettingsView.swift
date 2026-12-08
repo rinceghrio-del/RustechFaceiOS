@@ -145,6 +145,24 @@ struct SettingsView: View {
                     Text("Ang speech recognition at ElevenLabs ay kailangan ng internet. Kung naka-connect sa WiFi ng ESP32 (walang internet), i-ON ang Cellular Data o kumonek sa WiFi na may internet.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    HStack {
+                        Text("Mic status")
+                        Spacer()
+                        Text(robot.micStatus.isEmpty ? "—" : robot.micStatus)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text("Naririnig")
+                        Spacer()
+                        Text(robot.heardText.isEmpty ? "—" : robot.heardText)
+                            .font(.footnote)
+                            .foregroundColor(.green)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                    }
                     Toggle("Mag-salita ang app (TTS)", isOn: $settings.appTtsEnabled)
                     Toggle("Gamitin ang ElevenLabs", isOn: $settings.elevenEnabled)
                     SecureField("ElevenLabs API key", text: $settings.elevenKey)
@@ -153,6 +171,10 @@ struct SettingsView: View {
                     TextField("Voice ID", text: $settings.elevenVoiceId)
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
+                    Toggle("Libreng Tagalog voice (Google)", isOn: $settings.freeTagalogVoice)
+                    Text("Walang Filipino voice ang iPhone, kaya English ang bigkas ng lokal na TTS (parang foreigner). Kapag walang ElevenLabs key, itong libreng Google Tagalog voice ang gagamitin. Kailangan ng internet.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     Button("Test boses") {
                         robot.speak("Kumusta! Ako ang RUSTECH robot.")
                     }

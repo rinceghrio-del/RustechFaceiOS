@@ -59,14 +59,27 @@ final class SpeechListener {
 
     // MARK: - Internals
 
-    private func pickRecognizer() -> SFSpeechRecognizer? {
+    /// (recognizer, forceOnDevice)
+    private func pickRecognizer() -> (SFSpeechRecognizer, Bool)? {
         for code in ["fil-PH", "en-PH", "en-US"] {
             if let r = SFSpeechRecognizer(locale: Locale(identifier: code)), r.isAvailable {
                 if code != lastLocaleUsed {
                     lastLocaleUsed = code
                     onStatus?("Mic: nakikinig sa \(code)")
                 }
-                return r
+                return (r, false)
+            }
+        }
+        // Walang internet (hal. naka-connect sa WiFi ng robot): subukan ang on-device model.
+        for code in ["fil-PH", "en-PH", "en-US"] {
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: code)),
+               r.supportsOnDeviceRecognition {
+                let tag = code + "-offline"
+                if tag != lastLocaleUsed {
+                    lastLocaleUsed = tag
+                    onStatus?("Mic: offline mode (\(code))")
+                }
+                return (r, true)
             }
         }
         return nil
@@ -74,17 +87,20 @@ final class SpeechListener {
 
     private func beginListening() {
         guard running, !paused, task == nil else { return }
-        guard let recognizer = pickRecognizer() else {
+        guard let picked = pickRecognizer() else {
             onStatus?("Walang speech recognizer (kailangan ng internet?)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.beginListening() }
             return
         }
+        let recognizer = picked.0
 
         generation += 1
         let gen = generation
 
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = picked.1
+        req.taskHint = .dictation
         lock.lock(); request = req; lock.unlock()
 
         self.recognizer = recognizer

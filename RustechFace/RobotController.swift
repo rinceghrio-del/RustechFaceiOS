@@ -30,6 +30,8 @@ final class RobotController: ObservableObject {
     @Published var voiceLog: [LogEntry] = []
     /// Live na naririnig ng mic (partial) - para makita kung gumagana ang speech input.
     @Published var heardText: String = ""
+    /// Huling status ng mic/speech recognition (hal. "Mic: nakikinig sa fil-PH").
+    @Published var micStatus: String = ""
 
     private var started = false
     private var pingTimer: Timer?
@@ -94,6 +96,7 @@ final class RobotController: ObservableObject {
             self?.setStatus(text)
             if text.hasPrefix("Speech:") || text.hasPrefix("Audio engine")
                 || text.hasPrefix("Walang speech") || text.hasPrefix("Mic:") {
+                self?.micStatus = text
                 self?.addLog("mic/speech", text)
             }
         }

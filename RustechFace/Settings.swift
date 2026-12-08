@@ -13,6 +13,9 @@ final class Settings: ObservableObject {
     @Published var elevenEnabled: Bool { didSet { store.set(elevenEnabled, forKey: "elevenlabs_enabled") } }
     @Published var elevenKey: String { didSet { store.set(elevenKey, forKey: "elevenlabs_api_key") } }
     @Published var elevenVoiceId: String { didSet { store.set(elevenVoiceId, forKey: "elevenlabs_voice_id") } }
+    /// Libreng Tagalog TTS (Google Translate voice) kapag walang ElevenLabs.
+    /// Walang Filipino voice ang iPhone, kaya "foreigner" ang accent ng lokal na TTS.
+    @Published var freeTagalogVoice: Bool { didSet { store.set(freeTagalogVoice, forKey: "free_tagalog_voice") } }
     @Published var robotVoice: Bool { didSet { store.set(robotVoice, forKey: "robot_voice") } }
     @Published var showCamera: Bool { didSet { store.set(showCamera, forKey: "show_camera") } }
     @Published var cameraMirrored: Bool { didSet { store.set(cameraMirrored, forKey: "camera_mirrored") } }
@@ -35,6 +38,7 @@ final class Settings: ObservableObject {
         elevenEnabled = d.object(forKey: "elevenlabs_enabled") as? Bool ?? false
         elevenKey = d.string(forKey: "elevenlabs_api_key") ?? ""
         elevenVoiceId = d.string(forKey: "elevenlabs_voice_id") ?? Settings.defaultVoiceId
+        freeTagalogVoice = d.object(forKey: "free_tagalog_voice") as? Bool ?? true
         robotVoice = d.object(forKey: "robot_voice") as? Bool ?? false
         showCamera = d.object(forKey: "show_camera") as? Bool ?? false
         cameraMirrored = d.object(forKey: "camera_mirrored") as? Bool ?? true // default ng iPhone front camera

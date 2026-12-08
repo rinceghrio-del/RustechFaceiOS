@@ -211,6 +211,39 @@ enum Pcm {
 
     // MARK: - Helpers
 
+    /// WAV (16-bit mono, little-endian) para mapatugtog sa phone ang PCM na galing sa Google TTS.
+    static func wavData(_ audio: PcmAudio) -> Data {
+        var data = Data()
+
+        func u32(_ value: UInt32) {
+            data.append(UInt8(value & 0xFF))
+            data.append(UInt8((value >> 8) & 0xFF))
+            data.append(UInt8((value >> 16) & 0xFF))
+            data.append(UInt8((value >> 24) & 0xFF))
+        }
+        func u16(_ value: UInt16) {
+            data.append(UInt8(value & 0xFF))
+            data.append(UInt8((value >> 8) & 0xFF))
+        }
+
+        let pcm = audio.littleEndianData
+        data.append(contentsOf: Array("RIFF".utf8))
+        u32(UInt32(36 + pcm.count))
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        u32(16)                                  // fmt chunk size
+        u16(1)                                   // PCM
+        u16(1)                                   // mono
+        u32(UInt32(audio.sampleRate))
+        u32(UInt32(audio.sampleRate * 2))        // byte rate
+        u16(2)                                   // block align
+        u16(16)                                  // bits per sample
+        data.append(contentsOf: Array("data".utf8))
+        u32(UInt32(pcm.count))
+        data.append(pcm)
+        return data
+    }
+
     /// Peak-normalize (tulad ng PcmUtil.normalize sa Android) para pantay ang lakas sa speaker ng robot.
     static func normalize(_ samples: [Int16]) -> [Int16] {
         guard !samples.isEmpty else { return samples }
