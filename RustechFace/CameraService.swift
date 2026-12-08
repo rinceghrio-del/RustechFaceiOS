@@ -105,7 +105,7 @@ final class CameraService: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             return
         }
 
-        let faces: [VNFaceObservation] = request.results ?? []
+        let faces: [VNFaceObservation] = (request.results as? [VNFaceObservation]) ?? []
         var result: CGRect? = nil
         if let biggest = faces.max(by: { $0.boundingBox.width < $1.boundingBox.width }) {
             let b = biggest.boundingBox // Vision: normalized, origin sa ibabang-kaliwa
