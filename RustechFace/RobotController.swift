@@ -23,10 +23,21 @@ final class RobotController: ObservableObject {
     @Published var mood: EyeMood = .idle
     @Published var statusText: String = "Handa na"
     @Published var espOnline: Bool = false
+    @Published var espState: String = ""
+    @Published var espSleeping: Bool = false
     @Published var voiceLog: [LogEntry] = []
 
     private var started = false
     private var pingTimer: Timer?
+    private var statusInFlight = false
+    private var pingFailCount = 0
+    private var pitTimer: Timer?
+    private var pitInFlight = false
+
+    // Auto-hanap ng IP kapag nawala ang ESP32 (port ng Esp32Finder.kt)
+    private var autoFindBusy = false
+    private var autoFindLast = Date.distantPast
+    private var autoFindBackoff: TimeInterval = 60
 
     // Face tracking state
     private var lastPersonSeen = Date.distantPast
@@ -44,6 +55,15 @@ final class RobotController: ObservableObject {
     private let servoMaxStepDeg: Float = 10
     private let servoDeadbandRatio: Float = 0.06
     private let servoStepInterval: TimeInterval = 0.25
+
+    // PIT sensor (parehong constants sa Android)
+    private let pitPollInterval: TimeInterval = 0.4
+    private let pitCooldown: TimeInterval = 6.0
+    private let pitReactionMin: TimeInterval = 3.5
+    private let pitLookDownAngle: Float = 15
+    private var pitActiveLast = false
+    private var lastPitReaction = Date.distantPast
+    private var forcedMoodUntil = Date.distantPast
 
     // Voice-driven na galaw
     private var voiceOverrideActive = false
@@ -101,18 +121,114 @@ final class RobotController: ObservableObject {
             }
         }
 
-        pingNow { [weak self] reply in
-            self?.espOnline = (reply != nil)
+        pollStatus()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.pollStatus()
         }
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            self?.esp.ping { reply in
-                self?.espOnline = (reply != nil)
-            }
+
+        // Hiwalay at mas mabilis ang PIT (400ms), tulad ng Android, para hindi maghintay
+        // ng buong segundo bago makita ang butas/bangin.
+        pitTimer = Timer.scheduledTimer(withTimeInterval: pitPollInterval, repeats: true) { [weak self] _ in
+            self?.pollPit()
         }
     }
 
     func pingNow(done: @escaping (String?) -> Void) {
-        esp.ping(done: done)
+        esp.pingRaw(done: done)
+    }
+
+    /// Manual na paghahanap ng robot sa WiFi (Settings > Hanapin ang robot).
+    func findRobots(completion: @escaping ([EspCandidate]) -> Void) {
+        EspFinder.shared.scan(currentIp: settings.hostOnly, completion: completion)
+    }
+
+    // MARK: - ESP32 state / heartbeat
+
+    private func pollStatus() {
+        guard !statusInFlight else { return }
+        statusInFlight = true
+
+        esp.status { [weak self] status in
+            guard let self = self else { return }
+            self.statusInFlight = false
+
+            guard let status = status else {
+                self.espOnline = false
+                self.espState = ""
+                self.espSleeping = false
+                self.pingFailCount += 1
+                if self.pingFailCount >= 8 { self.maybeAutoFind() }
+                return
+            }
+
+            self.pingFailCount = 0
+            self.autoFindBackoff = 60
+            self.espOnline = true
+
+            let wasSleeping = self.espSleeping
+            self.espState = status.state
+            self.espSleeping = status.sleeping
+
+            // Edge-trigger lang (tulad ng Android): huwag ulit-ulitin habang tulog pa.
+            if status.sleeping && !wasSleeping {
+                self.setStatus("ESP32 natulog (pit/stuck)")
+                self.addLog("ESP32", "natulog (\(status.state))")
+            } else if !status.sleeping && wasSleeping {
+                self.setStatus("Handa na")
+                self.addLog("ESP32", "gising na")
+            }
+        }
+    }
+
+    // MARK: - PIT sensor polling (400ms)
+
+    private func pollPit() {
+        guard settings.pitEnabled else {
+            pitActiveLast = false
+            return
+        }
+        guard !pitInFlight else { return }
+        pitInFlight = true
+
+        esp.pitStatus { [weak self] status in
+            guard let self = self else { return }
+            self.pitInFlight = false
+            guard let status = status else { return }
+            self.handlePit(status.pit)
+        }
+    }
+
+    private func maybeAutoFind() {
+        guard settings.esp32AutoFind, !autoFindBusy else { return }
+        if Date().timeIntervalSince(autoFindLast) < autoFindBackoff { return }
+
+        autoFindLast = Date()
+        autoFindBusy = true
+        let current = settings.hostOnly
+
+        EspFinder.shared.scan(currentIp: current) { [weak self] found in
+            guard let self = self else { return }
+            self.autoFindBusy = false
+
+            if found.contains(where: { $0.ip == current }) {
+                self.pingFailCount = 0
+                return
+            }
+
+            let others = found.filter { $0.ip != current }
+            if others.count == 1 {
+                self.settings.esp32Host = others[0].ip
+                self.pingFailCount = 0
+                self.autoFindBackoff = 60
+                self.setStatus("Nahanap ang robot sa \(others[0].ip) - na-update ang IP")
+                self.addLog("auto-hanap ng ESP32", others[0].ip)
+            } else if others.count > 1 {
+                self.autoFindBackoff = min(self.autoFindBackoff * 2, 600)
+                self.setStatus("May \(others.count) posibleng robot - piliin sa Settings")
+            } else {
+                self.autoFindBackoff = min(self.autoFindBackoff * 2, 600)
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -138,15 +254,85 @@ final class RobotController: ObservableObject {
         if speaking { listener.pause() } else { listener.resume() }
     }
 
+    // MARK: - PIT sensor
+
+    private func handlePit(_ pit: String?) {
+        let active = pit.map { !$0.isEmpty && $0 != "0" } ?? false
+        let rising = active && !pitActiveLast
+        pitActiveLast = active
+
+        guard rising, settings.pitEnabled else { return }
+        guard Date().timeIntervalSince(lastPitReaction) >= pitCooldown else { return }
+
+        lastPitReaction = Date()
+        reactToPit(pit ?? "")
+    }
+
+    private func reactToPit(_ side: String) {
+        let previous = outputServoAngle >= 0 ? outputServoAngle : servoMaxAngle / 2
+        outputServoAngle = pitLookDownAngle
+        esp.servoOnly(Int(pitLookDownAngle))
+
+        forcedMoodUntil = Date().addingTimeInterval(9.0) // pangkaligtasan, tulad ng Android
+        setMood(.alert)
+        setStatus("May butas/bangin sa \(pitLabel(side))!")
+        addLog("pit sensor", "na-trigger (\(side))")
+
+        if settings.appTtsEnabled {
+            let phrase = settings.pitPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
+            speaker.speak(phrase.isEmpty ? Settings.defaultPitPhrase : phrase)
+        } else if settings.pitTrack > 0 {
+            esp.play(track: settings.pitTrack)
+        }
+
+        finishPitLater(previous: previous, started: Date())
+    }
+
+    private func finishPitLater(previous: Float, started: Date) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self else { return }
+
+            let elapsed = Date().timeIntervalSince(started)
+            if elapsed < self.pitReactionMin || (self.speaker.isSpeaking && elapsed < 7.0) {
+                self.finishPitLater(previous: previous, started: started)
+                return
+            }
+
+            self.forcedMoodUntil = Date.distantPast
+            self.outputServoAngle = previous
+            self.esp.servoOnly(Int(previous.rounded()))
+            self.setStatus("Handa na")
+        }
+    }
+
+    private func pitLabel(_ side: String) -> String {
+        let clean = side.uppercased().replacingOccurrences(of: "TEST", with: "")
+        let hasLeft = clean.contains("L")
+        let hasRight = clean.contains("R")
+        if hasLeft && hasRight { return "harap" }
+        if hasLeft { return "kaliwa" }
+        if hasRight { return "kanan" }
+        return "harap"
+    }
+
     // MARK: - Face tracking
 
     private func handleFace(_ rect: CGRect?) {
+        // Tulog ang ESP32 mismo: walang tracking motor/servo (tulad ng Android).
+        if espSleeping {
+            setMood(.idle)
+            return
+        }
+
         guard let r = rect else {
             handleNoFace()
             return
         }
 
         lastPersonSeen = Date()
+
+        // Habang nagre-react sa PIT, huwag makialam ang face tracking sa motor/servo.
+        if Date() < forcedMoodUntil { return }
 
         let widthRatio = Float(r.width)
         let close = Float(settings.closeRatio)
@@ -166,7 +352,11 @@ final class RobotController: ObservableObject {
     }
 
     private func handleNoFace() {
+        if espSleeping { return }
+
         let now = Date()
+        if now < forcedMoodUntil { return }
+
         if !voiceOverrideActive && now.timeIntervalSince(lastStopSent) > 1.5 {
             lastStopSent = now
             esp.sendTracking(dir: "STOP", servo: nil)
@@ -306,15 +496,17 @@ final class RobotController: ObservableObject {
     }
 
     /// Uulit-ulitin ang movement command kada 300ms hanggang matapos ang duration, tapos STOP.
+    /// Dito naka-apply ang "Baliktad ang kaliwa/kanan" para pareho ang voice at tracking.
     private func sendTimed(_ command: String, duration: TimeInterval, completion: @escaping () -> Void) {
         voiceOverrideActive = true
         timedTimer?.invalidate()
+        let dir = physicalDirection(command)
         let end = Date().addingTimeInterval(duration)
-        esp.send(dir: command)
+        esp.send(dir: dir)
         timedTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] timer in
             guard let self = self else { timer.invalidate(); return }
             if Date() < end {
-                self.esp.send(dir: command)
+                self.esp.send(dir: dir)
             } else {
                 timer.invalidate()
                 self.esp.send(dir: "STOP")
@@ -322,5 +514,53 @@ final class RobotController: ObservableObject {
                 completion()
             }
         }
+    }
+
+    /// Isang daanan ng LAHAT ng voice movement (custom command LEFT/RIGHT kasama).
+    /// HINDI apektado ang face tracking - may sarili itong flip sa computeCommand().
+    private func physicalDirection(_ command: String) -> String {
+        guard settings.flipLeftRight else { return command }
+        switch command.uppercased() {
+        case "LEFT": return "RIGHT"
+        case "RIGHT": return "LEFT"
+        default: return command
+        }
+    }
+
+    // MARK: - Protocol helpers (Phase 2B)
+
+    func say(track: Int) {
+        esp.say(track: track)
+    }
+
+    func shake(ms: Int = 100) {
+        esp.shake(ms: ms)
+    }
+
+    func servoOnly(_ angle: Int) {
+        outputServoAngle = Float(min(max(angle, 0), 110))
+        esp.servoOnly(angle)
+    }
+
+    func wakeRobot() {
+        esp.wake()
+        addLog("WAKE", "ipinadala sa ESP32")
+    }
+
+    func sleepRobot(_ on: Bool) {
+        esp.sleep(on: on)
+        addLog(on ? "SLEEP_ON" : "SLEEP_OFF", "ipinadala sa ESP32")
+    }
+
+    func navHint(_ name: String, servo: Int) {
+        esp.navHint(name, servo: servo)
+    }
+
+    func voiceTest(done: @escaping (EspReply?) -> Void) {
+        esp.voiceTest(done: done)
+    }
+
+    func testRobotVoice() {
+        speaker.testRobotVoice()
     }
 }
