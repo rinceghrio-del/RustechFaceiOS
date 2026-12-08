@@ -61,11 +61,22 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     // MARK: - Routing
 
     private func startPhoneSpeech(_ text: String, token t: Int) {
+        activateSession()
         if let key = elevenKey() {
             speakEleven(text, apiKey: key, token: t)
         } else {
             speakLocal(text)
         }
+    }
+
+    /// Siguraduhing aktibo at nakasaksak sa speaker ang audio session bago magsalita.
+    /// Kailangan ito pagkatapos ng permission dialog, tawag, o pagbabalik mula background -
+    /// kung hindi, puwedeng tahimik lang ang TTS (o sa earpiece lumabas).
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default,
+                                  options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true)
     }
 
     private func elevenKey() -> String? {
@@ -181,11 +192,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                                             token: t, useEleven: useEleven, attempt: attempt + 1)
                     }
                 } else {
-                    self.robotWatchdog?.cancel()
-                    self.robotWatchdog = nil
-                    self.robotPending = false
-                    self.onLog?("ESP voice", "hindi tumugon (\(reason)) - nilaktawan ang boses")
-                    self.refreshSpeakingState()
+                    // Naabot ang ESP32 pero hindi natanggap ang RVOX (hal. lumang firmware).
+                    // Huwag hayaang tahimik ang app - lumipat sa boses ng phone.
+                    self.fallbackToPhone(text, useEleven: useEleven,
+                                         reason: "hindi sinuportahan ng robot voice (\(reason))")
                 }
 
             case .interrupted(let reason):
@@ -201,7 +211,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private func fallbackToPhone(_ text: String, useEleven: Bool, reason: String) {
         robotWatchdog?.cancel()
         robotWatchdog = nil
+        robotPending = false
         onLog?("ESP voice", "\(reason) - gamit muna ang boses ng phone")
+        activateSession()
         if useEleven, let key = elevenKey() {
             speakEleven(text, apiKey: key, token: token)
         } else {
@@ -343,6 +355,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     }
 
     private func speakLocal(_ text: String) {
+        activateSession()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = pickVoice()
         utterance.volume = 1.0

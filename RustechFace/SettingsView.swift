@@ -124,6 +124,9 @@ struct SettingsView: View {
 
                 Section(header: Text("Boses ng Robot (ESP32 speaker)")) {
                     Toggle("Ipadala ang boses sa robot (TCP 8765)", isOn: $settings.robotVoice)
+                    Text("Kapag ON ito, sa speaker ng ESP32 lalabas ang boses - hindi sa phone. Kailangan magkaparehong WiFi ang iPhone at ESP32, at firmware na may robot_voice.h (V5.6.0). Kung bigo ang robot, babalik sa boses ng phone.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
 
                     Button("Test PCM sa robot") {
                         robot.testRobotVoice()
