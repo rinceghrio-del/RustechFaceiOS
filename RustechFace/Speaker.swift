@@ -2,7 +2,13 @@ import Foundation
 import AVFoundation
 
 /// TTS: ElevenLabs (kung naka-ON at may API key) na may awtomatikong fallback sa lokal na
-/// iOS TTS (AVSpeechSynthesizer, fil-PH kung meron). Lahat ng method ay tinatawag sa main thread.
+/// iOS TTS (fil-PH kung meron).
+///
+/// Dalawa ang output:
+///   - phone speaker (default) - AVAudioPlayer / AVSpeechSynthesizer
+///   - robot speaker (Phase 2B) - ElevenLabs MP3 o lokal na TTS -> 22050 Hz PCM -> TCP 8765 (RVOX)
+///
+/// Lahat ng method ay tinatawag sa main thread.
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
 
     var onSpeakingChanged: ((Bool) -> Void)?
@@ -10,17 +16,23 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
     private let settings: Settings
     private let synth = AVSpeechSynthesizer()
+    private let espVoice = EspVoiceClient()
+    private var robotWatchdog: DispatchWorkItem?
     private var player: AVAudioPlayer?
     private var currentUtterance: AVSpeechUtterance?
     private var elevenPending = false
+    private var robotPending = false
     private var speaking = false
     private var token = 0
+    private var espBlockedUntil = Date.distantPast
 
     init(settings: Settings) {
         self.settings = settings
         super.init()
         synth.delegate = self
     }
+
+    var isSpeaking: Bool { speaking }
 
     // MARK: - Public
 
@@ -32,56 +44,178 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
         stopAll()
         token += 1
 
-        let key = settings.elevenKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if settings.elevenEnabled && !key.isEmpty {
-            speakEleven(clean, apiKey: key, token: token)
+        if settings.robotVoice && Date() >= espBlockedUntil {
+            startRobotSpeech(clean, token: token)
+            return
+        }
+        startPhoneSpeech(clean, token: token)
+    }
+
+    /// Para sa "Test PCM" button - pilitin ang robot speaker kahit naka-OFF ang setting.
+    func testRobotVoice() {
+        stopAll()
+        token += 1
+        startRobotSpeech("Kumusta! Ito ang boses ng RUSTECH robot.", token: token)
+    }
+
+    // MARK: - Routing
+
+    private func startPhoneSpeech(_ text: String, token t: Int) {
+        if let key = elevenKey() {
+            speakEleven(text, apiKey: key, token: t)
         } else {
-            speakLocal(clean)
+            speakLocal(text)
         }
     }
 
-    // MARK: - Internals
+    private func elevenKey() -> String? {
+        let key = settings.elevenKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (settings.elevenEnabled && !key.isEmpty) ? key : nil
+    }
 
-    private func stopAll() {
-        elevenPending = false
-        currentUtterance = nil
-        synth.stopSpeaking(at: .immediate)
-        player?.stop()
-        player = nil
+    private func elevenVoice() -> String {
+        let trimmed = settings.elevenVoiceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Settings.defaultVoiceId : trimmed
+    }
+
+    // MARK: - ESP32 voice (TCP 8765)
+
+    private func startRobotSpeech(_ text: String, token t: Int) {
+        robotPending = true
         refreshSpeakingState()
-    }
+        armRobotWatchdog(text: text, token: t, useEleven: elevenKey() != nil)
 
-    private func refreshSpeakingState() {
-        let now = (currentUtterance != nil) || elevenPending || (player != nil)
-        if now != speaking {
-            speaking = now
-            onSpeakingChanged?(now)
+        if let key = elevenKey() {
+            fetchElevenAudio(text, apiKey: key) { [weak self] data in
+                guard let self = self, t == self.token else { return }
+                guard let data = data else {
+                    self.synthesizeAndSend(text, token: t, useEleven: true)
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let audio = Pcm.decodeMP3(data)
+                    DispatchQueue.main.async {
+                        guard t == self.token else { return }
+                        if let audio = audio {
+                            self.dispatchToRobot(audio, text: text, token: t, useEleven: true)
+                        } else {
+                            self.synthesizeAndSend(text, token: t, useEleven: true)
+                        }
+                    }
+                }
+            }
+        } else {
+            synthesizeAndSend(text, token: t, useEleven: false)
         }
     }
 
-    private func pickVoice() -> AVSpeechSynthesisVoice? {
-        for code in ["fil-PH", "en-PH", "en-US"] {
-            if let v = AVSpeechSynthesisVoice(language: code) { return v }
+    /// Kung hindi matapos ang synthesis/pagpapadala (hal. hang ang ESP32), huwag hayaang
+    /// manatiling "nagsasalita" ang app nang walang hanggan - lumipat sa boses ng phone.
+    private func armRobotWatchdog(text: String, token t: Int, useEleven: Bool) {
+        robotWatchdog?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, t == self.token, self.robotPending else { return }
+            self.robotPending = false
+            self.espBlockedUntil = Date().addingTimeInterval(10)
+            self.fallbackToPhone(text, useEleven: useEleven, reason: "masyadong matagal ang robot voice")
         }
-        return nil
+        robotWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0, execute: item)
     }
 
-    private func speakLocal(_ text: String) {
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = pickVoice()
-        utterance.volume = 1.0
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        currentUtterance = utterance
-        refreshSpeakingState()
-        synth.speak(utterance)
+    private func synthesizeAndSend(_ text: String, token t: Int, useEleven: Bool) {
+        Pcm.synthesize(text: text, voice: pickVoice()) { [weak self] audio in
+            guard let self = self, t == self.token else { return }
+            guard let audio = audio else {
+                self.robotPending = false
+                self.espBlockedUntil = Date().addingTimeInterval(30)
+                self.fallbackToPhone(text, useEleven: useEleven, reason: "walang nagawang audio")
+                return
+            }
+            self.dispatchToRobot(audio, text: text, token: t, useEleven: useEleven)
+        }
     }
+
+    private func dispatchToRobot(_ audio: PcmAudio, text: String, token t: Int, useEleven: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let normalized = Pcm.normalize(audio.samples)
+            let data = PcmAudio(samples: normalized, sampleRate: audio.sampleRate).littleEndianData
+            let rate = audio.sampleRate
+
+            DispatchQueue.main.async {
+                guard t == self.token else { return }
+                self.sendPcmToRobot(data, sampleRate: rate, text: text, token: t, useEleven: useEleven, attempt: 0)
+            }
+        }
+    }
+
+    private func sendPcmToRobot(_ pcm: Data,
+                                sampleRate: Int,
+                                text: String,
+                                token t: Int,
+                                useEleven: Bool,
+                                attempt: Int) {
+        espVoice.send(host: settings.hostOnly, pcm: pcm, sampleRate: sampleRate) { [weak self] outcome in
+            guard let self = self, t == self.token else { return }
+
+            switch outcome {
+            case .done:
+                self.robotWatchdog?.cancel()
+                self.robotWatchdog = nil
+                self.robotPending = false
+                self.refreshSpeakingState()
+
+            case .notStarted(let reason, let connected):
+                if !connected {
+                    // Talagang hindi maabot ang ESP32 - boses ng phone muna, subukan ulit pagkalipas ng 30s.
+                    self.espBlockedUntil = Date().addingTimeInterval(30)
+                    self.robotPending = false
+                    self.fallbackToPhone(text, useEleven: useEleven,
+                                         reason: "hindi maabot ang ESP32 voice (\(reason))")
+                } else if attempt < 2 {
+                    // Nakakonekta pero busy - ulitin.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        guard let self = self, t == self.token else { return }
+                        self.sendPcmToRobot(pcm, sampleRate: sampleRate, text: text,
+                                            token: t, useEleven: useEleven, attempt: attempt + 1)
+                    }
+                } else {
+                    self.robotWatchdog?.cancel()
+                    self.robotWatchdog = nil
+                    self.robotPending = false
+                    self.onLog?("ESP voice", "hindi tumugon (\(reason)) - nilaktawan ang boses")
+                    self.refreshSpeakingState()
+                }
+
+            case .interrupted(let reason):
+                self.robotWatchdog?.cancel()
+                self.robotWatchdog = nil
+                self.robotPending = false
+                self.onLog?("ESP voice", "naputol: \(reason)")
+                self.refreshSpeakingState()
+            }
+        }
+    }
+
+    private func fallbackToPhone(_ text: String, useEleven: Bool, reason: String) {
+        robotWatchdog?.cancel()
+        robotWatchdog = nil
+        onLog?("ESP voice", "\(reason) - gamit muna ang boses ng phone")
+        if useEleven, let key = elevenKey() {
+            speakEleven(text, apiKey: key, token: token)
+        } else {
+            speakLocal(text)
+        }
+    }
+
+    // MARK: - ElevenLabs (phone)
 
     private func speakEleven(_ text: String, apiKey: String, token t: Int) {
         elevenPending = true
         refreshSpeakingState()
 
-        let trimmedVoice = settings.elevenVoiceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let voice = trimmedVoice.isEmpty ? Settings.defaultVoiceId : trimmedVoice
+        let voice = elevenVoice()
 
         guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voice)") else {
             elevenPending = false
@@ -133,6 +267,112 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 }
             }
         }.resume()
+    }
+
+    /// Kinukuha ang MP3 (may cache para hindi muli-muling magbayad ng quota sa parehong linya).
+    private func fetchElevenAudio(_ text: String, apiKey: String, completion: @escaping (Data?) -> Void) {
+        if let cached = readCache(text) {
+            completion(cached)
+            return
+        }
+
+        guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(elevenVoice())") else {
+            completion(nil)
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
+        req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "text": text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": ["stability": 0.5, "similarity_boost": 0.75]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            var audio: Data? = nil
+            if error == nil,
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let data = data, !data.isEmpty {
+                audio = data
+                self?.writeCache(text, data)
+            }
+            DispatchQueue.main.async { completion(audio) }
+        }.resume()
+    }
+
+    private func readCache(_ text: String) -> Data? {
+        try? Data(contentsOf: cacheURL(text))
+    }
+
+    private func writeCache(_ text: String, _ data: Data) {
+        try? data.write(to: cacheURL(text))
+    }
+
+    private func cacheURL(_ text: String) -> URL {
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("eleven", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let key = Self.hash(text + "|" + elevenVoice())
+        return directory.appendingPathComponent("\(key).mp3")
+    }
+
+    private static func hash(_ string: String) -> String {
+        var value: UInt64 = 0xcbf29ce484222325
+        for byte in string.utf8 {
+            value = (value ^ UInt64(byte)) &* 0x100000001b3
+        }
+        return String(value, radix: 16)
+    }
+
+    // MARK: - Local TTS
+
+    private func pickVoice() -> AVSpeechSynthesisVoice? {
+        for code in ["fil-PH", "en-PH", "en-US"] {
+            if let v = AVSpeechSynthesisVoice(language: code) { return v }
+        }
+        return nil
+    }
+
+    private func speakLocal(_ text: String) {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = pickVoice()
+        utterance.volume = 1.0
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        currentUtterance = utterance
+        refreshSpeakingState()
+        synth.speak(utterance)
+    }
+
+    // MARK: - State
+
+    private func stopAll() {
+        robotWatchdog?.cancel()
+        robotWatchdog = nil
+        elevenPending = false
+        robotPending = false
+        currentUtterance = nil
+        synth.stopSpeaking(at: .immediate)
+        player?.stop()
+        player = nil
+        espVoice.cancel()
+        refreshSpeakingState()
+    }
+
+    private func refreshSpeakingState() {
+        let now = (currentUtterance != nil) || elevenPending || robotPending || (player != nil)
+        if now != speaking {
+            speaking = now
+            onSpeakingChanged?(now)
+        }
     }
 
     // MARK: - AVSpeechSynthesizerDelegate
