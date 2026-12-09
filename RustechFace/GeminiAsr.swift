@@ -134,7 +134,7 @@ final class GeminiAsr {
                 DispatchQueue.main.async { completion(nil, "na-block ng Gemini: \(block)") }
                 return
             }
-            let text = Self.clean(Self.extractText(json))
+            let text = Self.clean(self.extractText(json))
             DispatchQueue.main.async { completion(text, nil) }
         }.resume()
     }
