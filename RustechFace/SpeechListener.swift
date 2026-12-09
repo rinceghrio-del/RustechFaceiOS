@@ -13,6 +13,8 @@ final class SpeechListener {
     var onPartial: ((String) -> Void)?
     /// Lakas ng tunog na pumapasok sa mic (0...1) - para makita kung may audio talaga.
     var onLevel: ((Float) -> Void)?
+    /// Bagong utterance na binibigkas (bago pa ang partial) - para i-reset ang fast trigger.
+    var onUtteranceStart: (() -> Void)?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -73,7 +75,7 @@ final class SpeechListener {
     func resume() {
         guard running else { return }
         paused = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.beginListening()
         }
     }
@@ -114,6 +116,7 @@ final class SpeechListener {
             return
         }
         let recognizer = picked.0
+        onUtteranceStart?()
 
         generation += 1
         let gen = generation
@@ -243,7 +246,7 @@ final class SpeechListener {
 
     private func armSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in
             self?.finishUtterance()
         }
     }
@@ -266,7 +269,7 @@ final class SpeechListener {
 
         if !text.isEmpty { onUtterance?(text) }
 
-        let delay: TimeInterval = text.isEmpty ? 1.0 : 0.4
+        let delay: TimeInterval = text.isEmpty ? 0.35 : 0.2
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.beginListening()
         }

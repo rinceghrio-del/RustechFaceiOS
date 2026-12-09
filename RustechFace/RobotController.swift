@@ -34,6 +34,8 @@ final class RobotController: ObservableObject {
     @Published var micStatus: String = ""
     /// Lakas ng tunog na pumapasok sa mic (0...1) - live sa Settings.
     @Published var micLevel: Float = 0
+    /// Naipadala na ba ang aksyon habang nagsasalita pa (fast trigger)?
+    private var partialTriggerFired = false
 
     private var started = false
     private var pingTimer: Timer?
@@ -102,7 +104,11 @@ final class RobotController: ObservableObject {
                 self?.addLog("mic/speech", text)
             }
         }
-        listener.onPartial = { [weak self] text in self?.heardText = text }
+        listener.onPartial = { [weak self] text in
+            self?.heardText = text
+            self?.handlePartial(text)
+        }
+        listener.onUtteranceStart = { [weak self] in self?.partialTriggerFired = false }
         listener.onLevel = { [weak self] level in self?.micLevel = level }
     }
 
@@ -445,6 +451,8 @@ final class RobotController: ObservableObject {
     private func handleUtterance(_ raw: String) {
         heardText = ""
         let heard = normalize(raw)
+        let alreadyFired = partialTriggerFired
+        partialTriggerFired = false
         guard !heard.isEmpty else { return }
 
         // Hinto / stop / tigil -> FORCE_STOP agad
@@ -458,11 +466,36 @@ final class RobotController: ObservableObject {
 
         if let cmd = commands.findMatch(heard) {
             addLog(raw, "tugma: \(cmd.trigger)" + (cmd.action.isEmpty ? "" : " -> \(cmd.action)"))
-            if !cmd.action.isEmpty { executeActions(cmd.action) }
+            // Kapag naipadala na ang aksyon habang nagsasalita pa (fast trigger), huwag nang ulitin.
+            if !cmd.action.isEmpty && !alreadyFired { executeActions(cmd.action) }
             speak(cmd.randomReply())
         } else {
             addLog(raw, "walang tugma")
         }
+    }
+
+    /// Habang nagsasalita pa, kapag may buong utos nang narinig, agad ipadala ang aksyon
+    /// (bago pa maghintay ng final result). Malaking bawas sa "delay" ng robot.
+    private func handlePartial(_ raw: String) {
+        guard settings.fastTrigger else { return }
+        let heard = normalize(raw)
+        if heard.isEmpty { return }
+        guard !partialTriggerFired else { return }
+
+        if ["hinto", "stop", "tigil"].contains(where: { heard.contains($0) }) {
+            partialTriggerFired = true
+            timedTimer?.invalidate()
+            voiceOverrideActive = false
+            esp.send(dir: "FORCE_STOP")
+            addLog(raw, "mabilis: FORCE_STOP")
+            return
+        }
+
+        guard let cmd = commands.findMatch(heard, minTriggerLength: 4),
+              !cmd.action.isEmpty else { return }
+        partialTriggerFired = true
+        addLog(raw, "mabilis: \(cmd.trigger) -> \(cmd.action)")
+        executeActions(cmd.action)
     }
 
     // MARK: - ESP32 actions ("||"-separated, may "dfplayer play N")

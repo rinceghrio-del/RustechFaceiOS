@@ -16,6 +16,9 @@ final class Settings: ObservableObject {
     /// Libreng Tagalog TTS (Google Translate voice) kapag walang ElevenLabs.
     /// Walang Filipino voice ang iPhone, kaya "foreigner" ang accent ng lokal na TTS.
     @Published var freeTagalogVoice: Bool { didSet { store.set(freeTagalogVoice, forKey: "free_tagalog_voice") } }
+    /// Agad ipadala ang aksyon kapag narinig na ang buong utos (habang nagsasalita pa),
+    /// para hindi na hintayin ang final result ng speech recognition.
+    @Published var fastTrigger: Bool { didSet { store.set(fastTrigger, forKey: "fast_trigger") } }
     @Published var robotVoice: Bool { didSet { store.set(robotVoice, forKey: "robot_voice") } }
     @Published var showCamera: Bool { didSet { store.set(showCamera, forKey: "show_camera") } }
     @Published var cameraMirrored: Bool { didSet { store.set(cameraMirrored, forKey: "camera_mirrored") } }
@@ -39,6 +42,7 @@ final class Settings: ObservableObject {
         elevenKey = d.string(forKey: "elevenlabs_api_key") ?? ""
         elevenVoiceId = d.string(forKey: "elevenlabs_voice_id") ?? Settings.defaultVoiceId
         freeTagalogVoice = d.object(forKey: "free_tagalog_voice") as? Bool ?? true
+        fastTrigger = d.object(forKey: "fast_trigger") as? Bool ?? true
         robotVoice = d.object(forKey: "robot_voice") as? Bool ?? false
         showCamera = d.object(forKey: "show_camera") as? Bool ?? false
         cameraMirrored = d.object(forKey: "camera_mirrored") as? Bool ?? true // default ng iPhone front camera

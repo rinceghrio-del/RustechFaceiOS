@@ -106,10 +106,12 @@ final class CommandStore: ObservableObject {
     }
 
     /// Hinahanap ang command na may PINAKAMAHABANG trigger variant na nakapaloob sa sinabi ng user.
-    func findMatch(_ spokenText: String) -> VoiceCommand? {
+    /// `minTriggerLength` - para hindi mag-trigger sa masyadong maikling partial na salita.
+    func findMatch(_ spokenText: String, minTriggerLength: Int = 0) -> VoiceCommand? {
         var best: (length: Int, command: VoiceCommand)? = nil
         for cmd in commands {
-            for variant in cmd.triggerVariants() where spokenText.contains(variant) {
+            for variant in cmd.triggerVariants()
+            where variant.count >= minTriggerLength && spokenText.contains(variant) {
                 if best == nil || variant.count > best!.length {
                     best = (variant.count, cmd)
                 }

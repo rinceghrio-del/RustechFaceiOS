@@ -350,6 +350,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     }
 
     private func fetchGooglePcm(_ text: String, completion: @escaping (PcmAudio?) -> Void) {
+        // Cache: ang mga sagot ay paulit-ulit (hal. "Opo", "Sige") - para hindi
+        // maghintay ng network bawat beses.
+        if let cached = readGoogleCache(text) {
+            completion(cached)
+            return
+        }
+
         let parts = googleChunks(text)
         guard !parts.isEmpty else {
             completion(nil)
@@ -361,7 +368,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
 
         func next(_ index: Int) {
             guard index < parts.count else {
-                completion(samples.isEmpty ? nil : PcmAudio(samples: samples, sampleRate: rate))
+                guard !samples.isEmpty else { completion(nil); return }
+                let audio = PcmAudio(samples: samples, sampleRate: rate)
+                writeGoogleCache(text, audio)
+                completion(audio)
                 return
             }
             fetchGoogleChunk(parts[index]) { data in
@@ -411,6 +421,47 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                 && (data?.count ?? 0) > 512
             DispatchQueue.main.async { completion(ok ? data : nil) }
         }.resume()
+    }
+
+    // MARK: - Google TTS cache (mabilis ang paulit-ulit na sagot)
+
+    private func googleCacheDir() -> URL? {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("tts-google", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return FileManager.default.fileExists(atPath: dir.path) ? dir : nil
+    }
+
+    private func googleCacheURL(_ text: String) -> URL? {
+        guard let dir = googleCacheDir() else { return nil }
+        return dir.appendingPathComponent(Self.hash(text + "|tl") + ".pcm")
+    }
+
+    private func readGoogleCache(_ text: String) -> PcmAudio? {
+        guard let url = googleCacheURL(text),
+              let data = try? Data(contentsOf: url),
+              data.count > 8 else { return nil }
+        let b = [UInt8](data.prefix(4))
+        let rate = Int(b[0]) | (Int(b[1]) << 8) | (Int(b[2]) << 16) | (Int(b[3]) << 24)
+        guard rate > 0 else { return nil }
+        let pcm = data.dropFirst(4)
+        let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        guard !samples.isEmpty else { return nil }
+        return PcmAudio(samples: samples, sampleRate: rate)
+    }
+
+    private func writeGoogleCache(_ text: String, _ audio: PcmAudio) {
+        guard let url = googleCacheURL(text) else { return }
+        var data = Data()
+        let rate = UInt32(audio.sampleRate)
+        data.append(UInt8(rate & 0xFF))
+        data.append(UInt8((rate >> 8) & 0xFF))
+        data.append(UInt8((rate >> 16) & 0xFF))
+        data.append(UInt8((rate >> 24) & 0xFF))
+        data.append(audio.littleEndianData)
+        try? data.write(to: url)
     }
 
     // MARK: - ElevenLabs (phone)

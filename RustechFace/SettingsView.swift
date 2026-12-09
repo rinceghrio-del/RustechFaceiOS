@@ -188,6 +188,10 @@ struct SettingsView: View {
                     Text("Walang Filipino voice ang iPhone, kaya English ang bigkas ng lokal na TTS (parang foreigner). Kapag walang ElevenLabs key, itong libreng Google Tagalog voice ang gagamitin. Kailangan ng internet.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    Toggle("Mabilis na tugon (agad kapag narinig ang utos)", isOn: $settings.fastTrigger)
+                    Text("Kapag ON, ipinapadala agad ang aksyon (abante, sayaw, hinto, atbp.) habang nagsasalita ka pa - hindi hinihintay ang final na transcript. I-OFF kung may maling trigger.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     Button("Test boses") {
                         robot.speak("Kumusta! Ako ang RUSTECH robot.")
                     }
