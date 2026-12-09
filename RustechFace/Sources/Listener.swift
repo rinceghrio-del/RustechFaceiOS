@@ -1,0 +1,659 @@
+import Foundation
+import AVFoundation
+import Speech
+
+// MARK: - Groq Whisper engine (VAD + cloud transcription)
+
+/// "Alexa-style" na pakikinig: sariling VAD (noise floor + gate + pre-roll + AGC), tapos ipinapadala
+/// ang pangungusap sa Groq Whisper. Pinakamaganda sa Taglish.
+final class GroqMic {
+
+    var onText: ((String, Int) -> Void)?       // text, latency ms
+    var onInfo: ((String) -> Void)?
+    var onSpeechStart: (() -> Void)?
+    var apiKey: () -> String = { "" }
+    var model: () -> String = { "whisper-large-v3-turbo" }
+    var language: () -> String = { "tl" }
+    var prompt: () -> String = { "" }
+    var hangoverFrames: () -> Int = { 26 }
+
+    private let engine = AVAudioEngine()
+    private var converter: AVAudioConverter?
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    private(set) var running = false
+    private var paused = false
+
+    // VAD state (audio thread lang)
+    private let frameSize = 320
+    private var carry: [Int16] = []
+    private var pre: [[Int16]] = []
+    private var utter: [Int16] = []
+    private var inSpeech = false
+    private var onset = 0
+    private var hang = 0
+    private var loudFrames = 0
+    private var noiseFloor: Float = 60
+    private var hpX1: Float = 0
+    private var hpY1: Float = 0
+
+    // Cloud queue
+    private let http: URLSession
+    private let queue = DispatchQueue(label: "rustech.groq")
+    private var pendingCount = 0
+    private var blockedUntil: TimeInterval = 0
+    private let stateLock = NSLock()
+
+    init() {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 20
+        http = URLSession(configuration: c)
+    }
+
+    func setPaused(_ p: Bool) {
+        stateLock.lock()
+        paused = p
+        if p { resetVAD() }
+        stateLock.unlock()
+    }
+
+    private func resetVAD() {
+        carry.removeAll()
+        pre.removeAll()
+        utter.removeAll()
+        inSpeech = false
+        onset = 0
+        hang = 0
+        loudFrames = 0
+        hpX1 = 0
+        hpY1 = 0
+    }
+
+    func start() throws {
+        if running { return }
+        let input = engine.inputNode
+        let inFormat = input.outputFormat(forBus: 0)
+        guard inFormat.sampleRate > 0 else {
+            throw NSError(domain: "rustech", code: 1, userInfo: [NSLocalizedDescriptionKey: "walang mic input"])
+        }
+        converter = AVAudioConverter(from: inFormat, to: outFormat)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
+            self?.handle(buffer: buffer, inRate: inFormat.sampleRate)
+        }
+        engine.prepare()
+        try engine.start()
+        running = true
+    }
+
+    func stop() {
+        if !running { return }
+        running = false
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        stateLock.lock()
+        resetVAD()
+        stateLock.unlock()
+    }
+
+    private func handle(buffer: AVAudioPCMBuffer, inRate: Double) {
+        guard let conv = converter else { return }
+        let ratio = 16000.0 / inRate
+        let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
+        var consumed = false
+        var err: NSError? = nil
+        conv.convert(to: outBuf, error: &err) { _, status in
+            if consumed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if err != nil { return }
+        guard let ch = outBuf.int16ChannelData else { return }
+        let n = Int(outBuf.frameLength)
+        if n == 0 { return }
+        let samples = Array(UnsafeBufferPointer(start: ch[0], count: n))
+
+        stateLock.lock()
+        if paused {
+            stateLock.unlock()
+            return
+        }
+        carry.append(contentsOf: samples)
+        var finished: [Int16]? = nil
+        var started = false
+        while carry.count >= frameSize {
+            let frame = Array(carry.prefix(frameSize))
+            carry.removeFirst(frameSize)
+            let r = processFrame(frame)
+            if r.started { started = true }
+            if let f = r.finished { finished = f }
+        }
+        stateLock.unlock()
+
+        if started { onSpeechStart?() }
+        if let f = finished { submit(f) }
+    }
+
+    /// Ibinabalik kung nagsimula ang pangungusap at/o natapos (audio).
+    private func processFrame(_ frame: [Int16]) -> (started: Bool, finished: [Int16]?) {
+        // high-pass para sa pagsukat lang
+        var sumSq: Float = 0
+        for s in frame {
+            let x = Float(s)
+            let y = 0.97 * (hpY1 + x - hpX1)
+            hpX1 = x
+            hpY1 = y
+            sumSq += y * y
+        }
+        let rms = (sumSq / Float(frame.count)).squareRoot()
+        let threshold = max(110, noiseFloor * 3.5)
+        let loud = rms > threshold
+
+        if !inSpeech && !loud {
+            noiseFloor = min(600, max(15, noiseFloor * 0.97 + rms * 0.03))
+        }
+        onset = loud ? onset + 1 : 0
+
+        if !inSpeech {
+            pre.append(frame)
+            if pre.count > 15 { pre.removeFirst() }
+            if onset >= 2 {
+                inSpeech = true
+                utter = pre.flatMap { $0 }
+                pre.removeAll()
+                hang = 0
+                loudFrames = onset
+                return (true, nil)
+            }
+            return (false, nil)
+        }
+
+        utter.append(contentsOf: frame)
+        if loud {
+            hang = 0
+            loudFrames += 1
+        } else {
+            hang += 1
+        }
+        if hang >= hangoverFrames() || utter.count > 16000 * 15 {
+            let done = utter
+            let loudCount = loudFrames
+            inSpeech = false
+            utter.removeAll()
+            pre.removeAll()
+            onset = 0
+            hang = 0
+            loudFrames = 0
+            if loudCount < 6 { return (false, nil) }   // ingay lang
+            return (false, done)
+        }
+        return (false, nil)
+    }
+
+    // MARK: - Cloud
+
+    private func normalizeGain(_ pcm: [Int16]) -> [Int16] {
+        var sumSq: Double = 0
+        var peak: Int = 1
+        for s in pcm {
+            let v = Int(s)
+            sumSq += Double(v * v)
+            peak = max(peak, abs(v))
+        }
+        let rms = max(1.0, (sumSq / Double(max(1, pcm.count))).squareRoot())
+        var gain = 2800.0 / rms
+        gain = min(gain, 12.0)
+        gain = min(gain, 30000.0 / Double(peak))
+        gain = max(gain, 1.0)
+        if gain <= 1.01 { return pcm }
+        return pcm.map { Int16(max(-32767.0, min(32767.0, Double($0) * gain))) }
+    }
+
+    static func wav(from pcm: [Int16], rate: Int) -> Data {
+        var d = Data()
+        let dataLen = pcm.count * 2
+        func w32(_ v: Int) { var x = UInt32(v).littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func w16(_ v: Int) { var x = UInt16(v).littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append("RIFF".data(using: .ascii)!)
+        w32(36 + dataLen)
+        d.append("WAVE".data(using: .ascii)!)
+        d.append("fmt ".data(using: .ascii)!)
+        w32(16); w16(1); w16(1); w32(rate); w32(rate * 2); w16(2); w16(16)
+        d.append("data".data(using: .ascii)!)
+        w32(dataLen)
+        pcm.withUnsafeBufferPointer { p in
+            d.append(UnsafeBufferPointer(start: UnsafeRawPointer(p.baseAddress!).assumingMemoryBound(to: UInt8.self), count: dataLen))
+        }
+        return d
+    }
+
+    private func submit(_ pcm: [Int16]) {
+        if Date().timeIntervalSince1970 < blockedUntil { return }
+        stateLock.lock()
+        if pendingCount >= 3 {
+            stateLock.unlock()
+            onInfo?("☁ masyadong maraming nakapila - nilaktawan")
+            return
+        }
+        pendingCount += 1
+        stateLock.unlock()
+        let boosted = normalizeGain(pcm)
+        queue.async { [weak self] in
+            self?.transcribe(boosted)
+        }
+    }
+
+    private func transcribe(_ pcm: [Int16]) {
+        defer {
+            stateLock.lock()
+            pendingCount = max(0, pendingCount - 1)
+            stateLock.unlock()
+        }
+        let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty { onInfo?("☁ walang Groq API key"); return }
+        let t0 = Date()
+        let wav = GroqMic.wav(from: pcm, rate: 16000)
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
+        body.append(wav)
+        body.append("\r\n".data(using: .utf8)!)
+        field("model", model())
+        field("response_format", "verbose_json")
+        field("temperature", "0")
+        let lang = language().trimmingCharacters(in: .whitespaces)
+        if !lang.isEmpty { field("language", lang) }
+        let pr = prompt().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pr.isEmpty { field("prompt", pr) }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+
+        var req = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        let sem = DispatchSemaphore(value: 0)
+        http.dataTask(with: req) { [weak self] data, response, error in
+            defer { sem.signal() }
+            guard let self = self else { return }
+            if let error = error {
+                self.onInfo?("☁ error: \(error.localizedDescription)")
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let raw = String(data: data ?? Data(), encoding: .utf8) ?? ""
+            if code != 200 {
+                if code == 401 {
+                    self.onInfo?("☁ mali ang Groq API key (401)")
+                } else if code == 429 {
+                    var wait = 10.0
+                    if let h = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after"), let w = Double(h) { wait = w }
+                    wait = min(120, max(2, wait))
+                    self.blockedUntil = Date().timeIntervalSince1970 + wait
+                    self.onInfo?("☁ rate limit ng Groq - hintay \(Int(wait))s")
+                } else {
+                    self.onInfo?("☁ Groq error \(code): \(raw.prefix(100))")
+                }
+                return
+            }
+            guard let d = data, let json = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+                self.onInfo?("☁ hindi maintindihan ang sagot ng Groq")
+                return
+            }
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let text = GroqMic.filterResult(json) ?? ""
+            self.onText?(text, ms)
+        }.resume()
+        _ = sem.wait(timeout: .now() + 20)
+    }
+
+    private static let hallucinations = [
+        "thank you for watching", "thanks for watching", "please subscribe", "subscribe to my channel",
+        "subtitles by", "subtitle by", "amara org", "salamat sa panonood", "www", "you"
+    ]
+
+    /// Sinasala ang mga "multo" ng Whisper (ingay/katahimikan).
+    static func filterResult(_ json: [String: Any]) -> String? {
+        let text = ((json["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count < 2 { return nil }
+        if let segs = json["segments"] as? [[String: Any]], !segs.isEmpty {
+            var allSilent = true
+            var lpSum = 0.0
+            var maxComp = 0.0
+            for sg in segs {
+                let nsp = (sg["no_speech_prob"] as? Double) ?? 0
+                let lp = (sg["avg_logprob"] as? Double) ?? 0
+                lpSum += lp
+                maxComp = max(maxComp, (sg["compression_ratio"] as? Double) ?? 0)
+                if !(nsp > 0.6 && lp < -0.7) { allSilent = false }
+            }
+            if allSilent { return nil }
+            if lpSum / Double(segs.count) < -1.6 { return nil }
+            if maxComp > 2.6 { return nil }
+        }
+        let norm = TextUtil.normalizeHeard(text)
+        for h in hallucinations {
+            if norm == h || (norm.hasPrefix(h + " ") && norm.count < h.count + 12) { return nil }
+        }
+        return text
+    }
+}
+
+// MARK: - Apple Speech engine
+
+final class AppleMic {
+
+    var onFinal: (([String]) -> Void)?
+    var onPartial: ((String) -> Void)?
+    var onInfo: ((String) -> Void)?
+    var contextual: () -> [String] = { [] }
+    var endpointSeconds: () -> Double = { 0.8 }
+
+    private let engine = AVAudioEngine()
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private let lock = NSLock()
+    private(set) var running = false
+    private var paused = false
+    private var generation = 0
+    private var endpointTimer: Timer?
+    private(set) var localeId = ""
+
+    static func pickLocale(english: Bool) -> Locale {
+        let supported = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
+        let order = english ? ["en-PH", "en-US"] : ["fil-PH", "tl-PH", "en-PH", "en-US"]
+        for id in order where supported.contains(id) { return Locale(identifier: id) }
+        return Locale(identifier: "en-US")
+    }
+
+    func start() throws {
+        if running { return }
+        let loc = AppleMic.pickLocale(english: SettingsStore.shared.isEnglish)
+        localeId = loc.identifier
+        recognizer = SFSpeechRecognizer(locale: loc)
+        guard recognizer != nil else {
+            throw NSError(domain: "rustech", code: 2, userInfo: [NSLocalizedDescriptionKey: "walang speech recognizer"])
+        }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            guard let self = self else { return }
+            self.lock.lock()
+            let req = self.request
+            self.lock.unlock()
+            req?.append(buffer)
+        }
+        engine.prepare()
+        try engine.start()
+        running = true
+        beginTask()
+    }
+
+    func stop() {
+        if !running { return }
+        running = false
+        DispatchQueue.main.async {
+            self.endpointTimer?.invalidate()
+            self.endpointTimer = nil
+        }
+        endTask()
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    func setPaused(_ p: Bool) {
+        if paused == p { return }
+        paused = p
+        if p {
+            endTask()
+        } else if running {
+            beginTask()
+        }
+    }
+
+    private func endTask() {
+        lock.lock()
+        generation += 1
+        let t = task
+        let r = request
+        task = nil
+        request = nil
+        lock.unlock()
+        r?.endAudio()
+        t?.cancel()
+    }
+
+    private func beginTask() {
+        guard running, !paused, let rec = recognizer else { return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.taskHint = .unspecified
+        req.contextualStrings = contextual()
+        lock.lock()
+        generation += 1
+        let gen = generation
+        request = req
+        lock.unlock()
+
+        let t = rec.recognitionTask(with: req) { [weak self] result, error in
+            guard let self = self else { return }
+            self.lock.lock()
+            let current = (gen == self.generation)
+            self.lock.unlock()
+            if !current { return }
+
+            if let result = result {
+                let best = result.bestTranscription.formattedString
+                if result.isFinal {
+                    var cands: [String] = []
+                    for tr in result.transcriptions.prefix(3) {
+                        let s = tr.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !s.isEmpty && !cands.contains(s) { cands.append(s) }
+                    }
+                    self.cancelEndpoint()
+                    if !cands.isEmpty { self.onFinal?(cands) }
+                    self.restartSoon(0.15)
+                    return
+                }
+                if !best.isEmpty {
+                    self.onPartial?(best)
+                    self.scheduleEndpoint(gen: gen)
+                }
+            }
+            if error != nil {
+                self.cancelEndpoint()
+                self.restartSoon(0.6)
+            }
+        }
+        lock.lock()
+        if gen == generation { task = t }
+        lock.unlock()
+    }
+
+    private func scheduleEndpoint(gen: Int) {
+        DispatchQueue.main.async {
+            self.endpointTimer?.invalidate()
+            self.endpointTimer = Timer.scheduledTimer(withTimeInterval: self.endpointSeconds(), repeats: false) { [weak self] _ in
+                guard let self = self else { return }
+                self.lock.lock()
+                let ok = (gen == self.generation)
+                let r = self.request
+                self.lock.unlock()
+                if ok { r?.endAudio() }
+            }
+        }
+    }
+
+    private func cancelEndpoint() {
+        DispatchQueue.main.async {
+            self.endpointTimer?.invalidate()
+            self.endpointTimer = nil
+        }
+    }
+
+    private func restartSoon(_ delay: Double) {
+        endTask()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self else { return }
+            if self.running && !self.paused { self.beginTask() }
+        }
+    }
+}
+
+// MARK: - MicManager
+
+final class MicManager {
+
+    var onCandidates: (([String]) -> Void)?
+    var onPartial: ((String) -> Void)?
+    var onInfo: ((String) -> Void)?
+    var onSpeechStart: (() -> Void)?
+    var whisperPrompt: () -> String = { "" }
+    var contextual: () -> [String] = { [] }
+
+    private let settings = SettingsStore.shared
+    private let groq = GroqMic()
+    private let apple = AppleMic()
+    private(set) var activeEngine = ""
+    private var wantRunning = false
+    private var paused = false
+    private var retry = 0
+
+    init() {
+        groq.apiKey = { [weak self] in self?.settings.groqKey ?? "" }
+        groq.model = { [weak self] in (self?.settings.groqAccurate ?? false) ? "whisper-large-v3" : "whisper-large-v3-turbo" }
+        groq.language = { [weak self] in (self?.settings.isEnglish ?? false) ? "en" : "tl" }
+        groq.prompt = { [weak self] in self?.whisperPrompt() ?? "" }
+        groq.hangoverFrames = { [weak self] in
+            switch self?.settings.listenSpeed ?? 1 {
+            case 0: return 18
+            case 2: return 40
+            default: return 26
+            }
+        }
+        groq.onText = { [weak self] text, ms in
+            guard let self = self else { return }
+            if text.isEmpty { return }
+            self.retry = 0
+            self.onInfo?("☁ \(ms)ms: \"\(text)\"")
+            self.onCandidates?([text])
+        }
+        groq.onInfo = { [weak self] msg in self?.onInfo?(msg) }
+        groq.onSpeechStart = { [weak self] in self?.onSpeechStart?() }
+
+        apple.contextual = { [weak self] in self?.contextual() ?? [] }
+        apple.endpointSeconds = { [weak self] in
+            switch self?.settings.listenSpeed ?? 1 {
+            case 0: return 0.55
+            case 2: return 1.2
+            default: return 0.85
+            }
+        }
+        apple.onPartial = { [weak self] t in self?.onPartial?(t) }
+        apple.onFinal = { [weak self] cands in
+            guard let self = self else { return }
+            self.retry = 0
+            self.onCandidates?(cands)
+        }
+        apple.onInfo = { [weak self] m in self?.onInfo?(m) }
+
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self = self else { return }
+            let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 0
+            if AVAudioSession.InterruptionType(rawValue: typeVal) == .ended {
+                self.restart(reason: "natapos ang interruption")
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.restart(reason: "media services reset")
+        }
+    }
+
+    static func requestPermissions(completion: @escaping (Bool, Bool) -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { micOK in
+            SFSpeechRecognizer.requestAuthorization { status in
+                DispatchQueue.main.async { completion(micOK, status == .authorized) }
+            }
+        }
+    }
+
+    private func configureSession() throws {
+        let s = AVAudioSession.sharedInstance()
+        try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try s.setActive(true, options: [])
+    }
+
+    func start() {
+        wantRunning = true
+        startEngine()
+    }
+
+    private func startEngine() {
+        stopEngines()
+        do {
+            try configureSession()
+            let eng = settings.effectiveMicEngine
+            if eng == "groq" {
+                try groq.start()
+                activeEngine = "groq"
+                onInfo?("engine: Cloud Whisper (\(settings.groqAccurate ? "large-v3" : "turbo"))")
+            } else {
+                if SFSpeechRecognizer.authorizationStatus() != .authorized {
+                    onInfo?("walang Speech permission - Settings > Rustech > Speech Recognition")
+                }
+                try apple.start()
+                activeEngine = "apple"
+                onInfo?("engine: Apple Speech (\(apple.localeId))")
+            }
+            if paused { setPaused(true) }
+        } catch {
+            activeEngine = ""
+            onInfo?("mic error: \(error.localizedDescription)")
+            scheduleRetry()
+        }
+    }
+
+    private func scheduleRetry() {
+        if !wantRunning || retry >= 6 { return }
+        retry += 1
+        let delay = Double(retry) * 1.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, self.wantRunning else { return }
+            self.startEngine()
+        }
+    }
+
+    private func stopEngines() {
+        groq.stop()
+        apple.stop()
+    }
+
+    func stop() {
+        wantRunning = false
+        stopEngines()
+        activeEngine = ""
+    }
+
+    func restart(reason: String) {
+        guard wantRunning else { return }
+        onInfo?("restart mic (\(reason))")
+        startEngine()
+    }
+
+    func setPaused(_ p: Bool) {
+        paused = p
+        groq.setPaused(p)
+        apple.setPaused(p)
+    }
+}
