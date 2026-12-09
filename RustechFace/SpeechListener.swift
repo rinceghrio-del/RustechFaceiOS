@@ -348,23 +348,27 @@ final class SpeechListener {
         let key = cloudKey
 
         DispatchQueue.main.async { [weak self] in self?.onStatus?("☁️ Kinikilala (Whisper)...") }
-        groq.transcribe(samples: samples, sampleRate: 16000, apiKey: key, model: model, prompt: prompt) { [weak self] text, message in
+        // Gawin sa background para hindi ma-stall ang audio thread habang binubuo ang WAV/multipart.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            self.lock.lock()
-            self.cloudPending = max(0, self.cloudPending - 1)
-            self.lock.unlock()
-            if let message = message {
-                self.onStatus?("☁️ \(message)")
-            }
-            guard let text = text, !text.isEmpty else {
+            self.groq.transcribe(samples: samples, sampleRate: 16000, apiKey: key, model: model, prompt: prompt) { [weak self] text, message in
+                guard let self = self else { return }
+                self.lock.lock()
+                self.cloudPending = max(0, self.cloudPending - 1)
+                self.lock.unlock()
+                if let message = message {
+                    self.onStatus?("☁️ \(message)")
+                }
+                guard let text = text, !text.isEmpty else {
+                    self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+                    return
+                }
                 self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
-                return
+                self.lastText = text
+                self.onPartial?(text)
+                self.onUtterance?(text)
+                self.lastText = ""
             }
-            self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
-            self.lastText = text
-            self.onPartial?(text)
-            self.onUtterance?(text)
-            self.lastText = ""
         }
     }
 
