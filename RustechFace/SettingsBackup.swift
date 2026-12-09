@@ -247,9 +247,9 @@ enum SettingsBackup {
     }
 
     private static func number(_ v: Any?) -> Double? {
-        if let d = v as? Double { return d }
-        if let i = v as? Int { return Double(i) }
         if let n = v as? NSNumber { return n.doubleValue }
+        if let i = v as? Int { return Double(i) }
+        if let d = v as? Double { return d }
         if let s = v as? String { return Double(s) }
         return nil
     }
