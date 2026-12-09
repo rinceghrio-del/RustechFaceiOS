@@ -38,5 +38,7 @@ targets:
         NSMicrophoneUsageDescription: Ginagamit ang mic para marinig ang mga voice command.
         NSSpeechRecognitionUsageDescription: Ginagamit ang speech recognition para maintindihan ang mga utos mo.
         NSLocalNetworkUsageDescription: Kailangan para makausap ang ESP32 robot sa WiFi network.
+        NSPhotoLibraryAddUsageDescription: Kailangan para ma-save ang mga litrato ng robot sa Photos.
+        NSPhotoLibraryUsageDescription: Kailangan para ma-save ang mga litrato ng robot sa Photos.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

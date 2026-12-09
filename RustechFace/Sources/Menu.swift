@@ -7,7 +7,7 @@ struct MenuView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             List {
                 Section("Robot") {
                     NavigationLink("🔌 ESP32 / WiFi") { Esp32Settings() }
@@ -184,7 +184,7 @@ struct CommandEditor: View {
     private let actions = ["", "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP", "DANCE", "SHAKING", "LASER_ON", "LASER_OFF"]
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 Section("Kapag sinabi (pwedeng marami, hatiin gamit ang ||)") {
                     TextField("hal. abante || sulong", text: $trigger)
@@ -312,7 +312,7 @@ struct VoiceSettings: View {
         Form {
             Section("Wake word") {
                 Toggle("Kailangan ng wake word (\"Rustech\")", isOn: $settings.wakeEnabled)
-                TextField("Mga katunog (hatiin ng kuwit)", text: $settings.wakeAliases, axis: .vertical)
+                TextField("Mga katunog (hatiin ng kuwit)", text: $settings.wakeAliases)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Stepper("Gising nang \(settings.wakeWindowSec) segundo", value: $settings.wakeWindowSec, in: 5...120, step: 5)
             }

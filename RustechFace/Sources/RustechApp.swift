@@ -99,7 +99,6 @@ struct ContentView: View {
                     .ignoresSafeArea()
             }
         }
-        .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $showMenu) {
             MenuView()
                 .environmentObject(robot)
