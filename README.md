@@ -20,6 +20,18 @@ Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang
 - **Boses sa robot speaker (TCP 8765)**: ElevenLabs MP3 (may disk cache) o lokal na iOS TTS -> 22050 Hz mono s16le -> `RVOX` header; hinihintay ang `'K'` at `'D'`. Kung hindi maabot ang ESP32, babalik muna sa boses ng phone (30s block bago subukan ulit).
 - **Settings**: Test Ping na may estado, "Hanapin ang robot sa WiFi" (tappable results), auto-find toggle, PIT settings, robot-voice toggle, test PCM / VOICE_TEST, at mga test button ng SAY / SHAKE / SERVO / WAKE / SLEEP / NAV.
 
+## Tumpak na Tagalog (Groq Whisper)
+- Walang Filipino (`fil-PH`) na speech recognizer ang iPhone, kaya kapag lokal lang ang Apple Speech ay English ang pag-intindi nito sa Tagalog (kaya mali-mali ang naririnig).
+- Kapag may **Groq API key** (`gsk_...`, libre sa <https://console.groq.com>), ipinapadala ang boses sa **Whisper** (`language=tl`) - pareho sa Android app (`CloudAsr.kt`), kaya tumpak ang Tagalog/Taglish. Piliin sa **Settings > Boses** ang *"Mas tumpak na Tagalog (Groq Whisper)"* at i-paste ang key, tapos **"I-restart ang mic"**.
+- `whisper-large-v3` = mas tumpak; `whisper-large-v3-turbo` = mas mabilis.
+- Kailangan ng internet. Habang nakakabit sa SoftAP ng ESP32, gamitin ang **Cellular Data** (o i-off ang toggle na ito para lokal na Apple Speech).
+- May filter laban sa "hallucinations" ng Whisper (`thank you for watching`, atbp.) at sinusuri ang `no_speech_prob` / `avg_logprob` / `compression_ratio`.
+
+## Import / Export ng Settings
+- **Settings > Backup ng Settings**: kayang i-import ang **eksaktong `.json` na gine-export ng Android app** (`rustech-settings` v1) - ESP32 IP, boses, ElevenLabs/Groq, face ratios, PIT, flip, camera, at lahat ng voice commands.
+- May export din pabalik sa Android. Opsyonal ang pagsama ng API keys ("Isama ang secrets"); huwag ipamigay ang file kapag kasama ito.
+- Hindi kasama: Gemini/AI, Smart Home/Tuya/IR, Face data, Android-only settings, at ang `expression` ng commands.
+
 ## Hindi pa kasama (Phase 2C / 2D)
 Face enroll/recognition + greeting tracks, YOLO / Camera Nav (obstacle), Gemini, head scan, take-a-picture, Vosk offline.
 
