@@ -32,6 +32,8 @@ final class RobotController: ObservableObject {
     @Published var heardText: String = ""
     /// Huling status ng mic/speech recognition (hal. "Mic: nakikinig sa fil-PH").
     @Published var micStatus: String = ""
+    /// Lakas ng tunog na pumapasok sa mic (0...1) - live sa Settings.
+    @Published var micLevel: Float = 0
 
     private var started = false
     private var pingTimer: Timer?
@@ -101,6 +103,7 @@ final class RobotController: ObservableObject {
             }
         }
         listener.onPartial = { [weak self] text in self?.heardText = text }
+        listener.onLevel = { [weak self] level in self?.micLevel = level }
     }
 
     // MARK: - Startup
@@ -110,7 +113,7 @@ final class RobotController: ObservableObject {
         started = true
 
         let audio = AVAudioSession.sharedInstance()
-        try? audio.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? audio.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
         try? audio.setActive(true)
 
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -589,7 +592,7 @@ final class RobotController: ObservableObject {
     /// I-activate ulit ang audio at simulan ang mic kung kailangan.
     func sceneBecameActive() {
         let audio = AVAudioSession.sharedInstance()
-        try? audio.setCategory(.playAndRecord, mode: .default,
+        try? audio.setCategory(.playAndRecord, mode: .measurement,
                                options: [.defaultToSpeaker, .allowBluetooth])
         try? audio.setActive(true)
 

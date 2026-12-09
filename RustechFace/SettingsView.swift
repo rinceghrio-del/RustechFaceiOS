@@ -163,6 +163,19 @@ struct SettingsView: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.trailing)
                     }
+                    HStack(spacing: 8) {
+                        Text("Lakas ng mic")
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.secondary.opacity(0.2))
+                                Capsule()
+                                    .fill(robot.micLevel > 0.05 ? Color.green : Color.gray)
+                                    .frame(width: max(4, geo.size.width * CGFloat(min(1, robot.micLevel))))
+                            }
+                        }
+                        .frame(height: 8)
+                        .frame(maxWidth: 160)
+                    }
                     Toggle("Mag-salita ang app (TTS)", isOn: $settings.appTtsEnabled)
                     Toggle("Gamitin ang ElevenLabs", isOn: $settings.elevenEnabled)
                     SecureField("ElevenLabs API key", text: $settings.elevenKey)
