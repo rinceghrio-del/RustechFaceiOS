@@ -66,6 +66,14 @@ final class CommandStore: ObservableObject {
         persist()
     }
 
+    /// Palitan lahat (import ng backup) at markahang seeded para hindi na muling
+    /// ilagay ang mga default.
+    func replaceAll(_ new: [VoiceCommand]) {
+        commands = new
+        store.set(true, forKey: seededKey)
+        persist()
+    }
+
     /// Isang beses lang tumatakbo - nilalagay ang mga default na utos mula sa Android app.
     func seedDefaultsIfNeeded() {
         if store.bool(forKey: seededKey) { return }

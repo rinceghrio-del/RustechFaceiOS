@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import Speech
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var robot: RobotController
@@ -16,6 +17,32 @@ struct SettingsView: View {
     @State private var sayTrack = "1"
     @State private var shakeMs = "100"
     @State private var servoAngle = "55"
+    @State private var showImporter = false
+    @State private var showPaste = false
+    @State private var showExporter = false
+    @State private var includeSecrets = false
+    @State private var backupMsg = ""
+    @State private var pasteText = ""
+    @State private var exportDoc: BackupDocument?
+
+    /// Inilalapat ang Android/iOS settings JSON at nagpapakita ng resulta.
+    private func applyImport(_ text: String) {
+        do {
+            let report = try SettingsBackup.apply(json: text,
+                                                  settings: settings,
+                                                  commands: robot.commands)
+            var message = "✅ Na-import: \(report.settingsApplied) settings"
+            if report.commandsApplied > 0 {
+                message += ", \(report.commandsApplied) utos"
+            }
+            if report.hadSecrets {
+                message += " (may secrets)"
+            }
+            backupMsg = message
+        } catch {
+            backupMsg = "❌ \(error.localizedDescription)"
+        }
+    }
 
     /// Simpleng diagnostic: nakabukas ba ang mic at speech recognition?
     private var permissionSummary: String {
@@ -296,9 +323,85 @@ struct SettingsView: View {
                         Text("Voice Log")
                     }
                 }
+
+                Section(header: Text("Backup ng Settings (Import / Export)")) {
+                    Text("Puwedeng gamitin dito ang settings file na gine-export sa Android app (RUSTECH_APP_ESP32). Parehong format, kaya hindi mo na kailangang mag-type ulit.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Button("I-import ang settings file (.json)") {
+                        showImporter = true
+                    }
+                    Button("I-paste ang settings (JSON)") {
+                        showPaste = true
+                    }
+                    Toggle("Isama ang secrets (API keys) sa export", isOn: $includeSecrets)
+                    Button("I-export ang settings") {
+                        exportDoc = BackupDocument(text: SettingsBackup.exportJSON(
+                            settings: settings,
+                            commands: robot.commands,
+                            includeSecrets: includeSecrets
+                        ))
+                        showExporter = true
+                    }
+                    if !backupMsg.isEmpty {
+                        Text(backupMsg)
+                            .font(.footnote)
+                            .foregroundColor(backupMsg.hasPrefix("✅") ? .green : .red)
+                    }
+                }
             }
             .navigationTitle("Settings")
             .navigationBarItems(trailing: Button("Sara") { presentation.wrappedValue.dismiss() })
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.json, .plainText],
+                          allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        applyImport(String(decoding: data, as: UTF8.self))
+                    } catch {
+                        backupMsg = "❌ Hindi mabasa ang file: \(error.localizedDescription)"
+                    }
+                case .failure(let error):
+                    backupMsg = "❌ \(error.localizedDescription)"
+                }
+            }
+            .fileExporter(isPresented: $showExporter,
+                          document: exportDoc,
+                          contentType: .json,
+                          defaultFilename: "rustech-settings-ios") { result in
+                switch result {
+                case .success(let url):
+                    backupMsg = "✅ Na-save: \(url.lastPathComponent)"
+                case .failure(let error):
+                    backupMsg = "❌ \(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showPaste) {
+                NavigationView {
+                    VStack(spacing: 0) {
+                        TextEditor(text: $pasteText)
+                            .font(.system(.footnote, design: .monospaced))
+                            .padding(4)
+                        HStack {
+                            Button("I-import") {
+                                applyImport(pasteText)
+                                if backupMsg.hasPrefix("✅") { showPaste = false }
+                            }
+                            .keyboardShortcut(.defaultAction)
+                            Spacer()
+                            Button("Isara") { showPaste = false }
+                        }
+                        .padding()
+                    }
+                    .navigationTitle("I-paste ang settings JSON")
+                }
+                .navigationViewStyle(StackNavigationViewStyle())
+            }
         }
         .navigationViewStyle(StackNavigationViewStyle())
     }
