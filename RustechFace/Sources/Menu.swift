@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct MenuView: View {
     @EnvironmentObject var robot: RobotController
@@ -320,9 +321,12 @@ struct VoiceSettings: View {
                 Picker("Engine", selection: $settings.micEngine) {
                     Text("Auto").tag("auto")
                     Text("Cloud Whisper (Groq)").tag("groq")
+                    Text("Gemini (libre)").tag("gemini")
                     Text("Apple Speech").tag("apple")
                 }
                 TextField("Groq API key", text: $settings.groqKey)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Gemini API key (AIza...)", text: $settings.geminiKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("Mas accurate (large-v3, mas mabagal)", isOn: $settings.groqAccurate)
                 Picker("Bilis ng pakikinig", selection: $settings.listenSpeed) {
@@ -331,7 +335,7 @@ struct VoiceSettings: View {
                     Text("Mabagal").tag(2)
                 }
                 Button("🔄 I-restart ang mic") { robot.mic.restart(reason: "manual") }
-                Text("Para sa Tagalog/Taglish, pinakamaganda ang Cloud Whisper (Groq, libre ang key sa console.groq.com). Hindi ko na-verify kung may Filipino ang Apple Speech sa device mo - kung wala, English ang gagamitin nito.")
+                Text("Para sa Tagalog/Taglish, gumamit ng Cloud Whisper (Groq) o Gemini - parehong libre ang key. Hindi ko na-verify kung may Filipino ang Apple Speech sa device mo - kung wala, English ang gagamitin nito.")
                     .font(.footnote).foregroundColor(.secondary)
             }
             Section("Wika") {
@@ -439,29 +443,90 @@ struct VoiceLogView: View {
 // MARK: - Backup
 
 struct BackupView: View {
+    @EnvironmentObject var robot: RobotController
     @ObservedObject private var settings = SettingsStore.shared
     @State private var text = ""
     @State private var note = ""
+    @State private var includeSecrets = false
+    @State private var doc = BackupDocument(text: "")
+    @State private var showExporter = false
+    @State private var showImporter = false
 
     var body: some View {
         Form {
-            Section {
+            Section("Android-compatible (rustech-settings v1)") {
+                Toggle("Isama ang secrets (Groq/Gemini API keys)", isOn: $includeSecrets)
                 Button("📋 Kopyahin ang settings (JSON)") {
-                    UIPasteboard.general.string = settings.exportJSON()
-                    note = "Na-copy sa clipboard (kasama ang API keys - ingat sa pagbabahagi)."
+                    UIPasteboard.general.string = AndroidBackup.exportJSON(includeSecrets: includeSecrets)
+                    note = "Na-copy sa clipboard. \(includeSecrets ? "Kasama ang API keys - ingat!" : "Walang API keys.")"
                 }
+                Button("📤 I-export sa file") {
+                    doc = BackupDocument(text: AndroidBackup.exportJSON(includeSecrets: includeSecrets))
+                    showExporter = true
+                }
+                Button("📥 I-import mula sa file") { showImporter = true }
             }
             Section("I-paste ang JSON para i-restore") {
                 TextEditor(text: $text).frame(minHeight: 140)
                     .font(.system(size: 12, design: .monospaced))
                 Button("♻️ I-restore") {
-                    if let n = settings.importJSON(text) { note = "Na-import: \(n) na setting." }
-                    else { note = "Hindi valid ang JSON." }
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        note = "Walang naka-paste na JSON."
+                    } else if (try? AndroidBackup.apply(json: text)) != nil {
+                        note = "Na-restore ang Android backup (settings at mga utos)."
+                        robotRestart()
+                    } else if let n = settings.importJSON(text) {
+                        note = "Na-import: \(n) na setting (lumang JSON format)."
+                        robotRestart()
+                    } else {
+                        note = "Hindi valid ang JSON. Gamitin ang Android backup o lumang app export."
+                    }
+                }
+            }
+            Section("Lumang JSON format ng app") {
+                Button("📋 Kopyahin ang lumang JSON") {
+                    UIPasteboard.general.string = settings.exportJSON()
+                    note = "Na-copy sa clipboard (kasama ang API keys - ingat sa pagbabahagi)."
                 }
             }
             if !note.isEmpty { Text(note).font(.footnote) }
         }
         .navigationTitle("Backup")
+        .fileExporter(isPresented: $showExporter, document: doc, contentType: .json,
+                      defaultFilename: "rustech-settings") { result in
+            switch result {
+            case .success: note = "Na-save ang backup file."
+            case .failure(let e): note = "Hindi na-save: \(e.localizedDescription)"
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url),
+                      let body = String(data: data, encoding: .utf8) else {
+                    note = "Hindi mabasa ang file."; return
+                }
+                if (try? AndroidBackup.apply(json: body)) != nil {
+                    note = "Na-import ang Android backup."
+                    robotRestart()
+                } else if let n = settings.importJSON(body) {
+                    note = "Na-import: \(n) na setting (lumang JSON format)."
+                    robotRestart()
+                } else {
+                    note = "Hindi valid ang backup file."
+                }
+            case .failure(let e):
+                note = "Hindi nabuksan: \(e.localizedDescription)"
+            }
+        }
+    }
+
+    private func robotRestart() {
+        // Mababasa ng ESP32 client at mic ang bagong settings agad.
+        GeminiBrain.language = settings.language
+        robot.mic.restart(reason: "bagong settings")
     }
 }
 

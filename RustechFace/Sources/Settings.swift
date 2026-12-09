@@ -160,8 +160,10 @@ final class SettingsStore: ObservableObject {
 
     /// Anong mic engine ang gagamitin ngayon.
     var effectiveMicEngine: String {
-        if micEngine == "groq" || micEngine == "apple" { return micEngine }
-        return groqKey.isEmpty ? "apple" : "groq"
+        if micEngine == "groq" || micEngine == "gemini" || micEngine == "apple" { return micEngine }
+        if !groqKey.isEmpty { return "groq" }
+        if !geminiKey.isEmpty { return "gemini" }
+        return "apple"
     }
 
     // MARK: - Gemini daily counter (nagre-reset ng midnight Pacific time)

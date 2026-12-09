@@ -66,6 +66,24 @@ final class CommandStore: ObservableObject {
 
     func all() -> [VoiceCommand] { return commands }
 
+    /// Palitan lahat ng utos (gamit ng Android backup import).
+    func replaceAll(_ list: [VoiceCommand]) {
+        var seen = Set<String>()
+        var clean: [VoiceCommand] = []
+        for c in list {
+            let t = c.trigger.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if t.isEmpty || seen.contains(t) { continue }
+            seen.insert(t)
+            clean.append(VoiceCommand(trigger: t,
+                                      reply: c.reply.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      action: c.action.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                                      expression: c.expression.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        }
+        commands = clean
+        UserDefaults.standard.set(true, forKey: seededKey)
+        persist()
+    }
+
     /// Pinakamahabang (pinaka-espesipikong) trigger variant na nakapaloob sa sinabi.
     func findMatch(_ spoken: String) -> VoiceCommand? {
         var best: (Int, VoiceCommand)? = nil
@@ -217,8 +235,12 @@ final class FaceStore {
         }
         scores.sort { $0.1 > $1.1 }
         guard let best = scores.first else { return nil }
-        if best.1 < FaceStore.matchThreshold { return nil }
-        if scores.count > 1 && best.1 - scores[1].1 < FaceStore.ambiguityMargin { return nil }
+        // 192-dim = MobileFaceNet (mas matalas); iba = Apple Vision feature print.
+        let isMobileFace = e.count == FaceEmbedder.outputSize
+        let threshold: Float = isMobileFace ? FaceStore.matchThreshold : 0.62
+        let margin: Float = isMobileFace ? FaceStore.ambiguityMargin : 0.04
+        if best.1 < threshold { return nil }
+        if scores.count > 1 && best.1 - scores[1].1 < margin { return nil }
         return MatchResult(name: best.0, similarity: best.1)
     }
 }

@@ -161,10 +161,10 @@ final class FaceEmbedder {
 
     var isReady: Bool {
         #if canImport(TensorFlowLite)
-        return interpreter != nil
-        #else
-        return false
+        if interpreter != nil { return true }
         #endif
+        // Kahit walang TensorFlowLite, may Apple Vision feature print (iOS 11+).
+        return true
     }
 
     init() {
@@ -176,20 +176,26 @@ final class FaceEmbedder {
                 let it = try Interpreter(modelPath: path, options: opts)
                 try it.allocateTensors()
                 interpreter = it
-                statusNote = "face model OK"
+                statusNote = "face model OK (MobileFaceNet)"
+                return
             } catch {
-                statusNote = "face model error: \(error)"
+                statusNote = "face model error: \(error) - gagamitin ang Vision"
             }
-        } else {
-            statusNote = "walang face_embedder.tflite"
         }
-        #else
-        statusNote = "TensorFlowLite wala sa build (walang face recognition)"
         #endif
+        statusNote = "face model OK (Apple Vision)"
     }
 
     func embed(_ input: [Float]) -> [Float]? {
         #if canImport(TensorFlowLite)
+        if let floats = tfliteEmbed(input) { return floats }
+        #endif
+        return visionEmbed(input)
+    }
+
+    #if canImport(TensorFlowLite)
+    /// MobileFaceNet embedding (192-dim, unit vector).
+    private func tfliteEmbed(_ input: [Float]) -> [Float]? {
         lock.lock()
         defer { lock.unlock() }
         guard let it = interpreter else { return nil }
@@ -201,17 +207,89 @@ final class FaceEmbedder {
             let floats: [Float] = out.data.withUnsafeBytes { raw in
                 Array(raw.bindMemory(to: Float.self))
             }
-            if floats.isEmpty { return nil }
-            var sumSq: Float = 0
-            for v in floats { sumSq += v * v }
-            let norm = max(sumSq.squareRoot(), 1e-6)
-            return floats.map { $0 / norm }
+            return FaceEmbedder.normalize(floats)
         } catch {
             return nil
         }
-        #else
-        return nil
-        #endif
+    }
+    #endif
+
+    /// Fallback na pang-recognize gamit ang Apple Vision `VNGenerateImageFeaturePrintRequest`.
+    /// Hindi ito kasing-tumpak ng dedicated face model, pero gumagana kahit walang TensorFlowLite.
+    private func visionEmbed(_ input: [Float]) -> [Float]? {
+        let side = FaceAligner.size
+        guard input.count >= side * side * 3 else { return nil }
+        var bgra = [UInt8](repeating: 0, count: side * side * 4)
+        for i in 0..<(side * side) {
+            let r = input[i * 3], g = input[i * 3 + 1], b = input[i * 3 + 2]
+            func byte(_ v: Float) -> UInt8 {
+                let x = v * 128.0 + 127.5
+                return UInt8(max(0, min(255, x.rounded())))
+            }
+            bgra[i * 4] = byte(b)
+            bgra[i * 4 + 1] = byte(g)
+            bgra[i * 4 + 2] = byte(r)
+            bgra[i * 4 + 3] = 255
+        }
+        guard let provider = CGDataProvider(data: Data(bgra) as CFData),
+              let cg = CGImage(width: side, height: side,
+                               bitsPerComponent: 8, bitsPerPixel: 32,
+                               bytesPerRow: side * 4,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                                        | CGBitmapInfo.byteOrder32Little.rawValue),
+                               provider: provider, decode: nil,
+                               shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+
+        let request = VNGenerateImageFeaturePrintRequest()
+        let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
+        lock.lock()
+        do {
+            try handler.perform([request])
+        } catch {
+            lock.unlock()
+            return nil
+        }
+        lock.unlock()
+
+        guard let obs = request.results?.first else { return nil }
+        var floats = [Float](repeating: 0, count: obs.elementCount)
+        let isDouble = obs.data.count >= obs.elementCount * MemoryLayout<Double>.size
+        obs.data.withUnsafeBytes { raw in
+            if isDouble {
+                let src = raw.bindMemory(to: Double.self)
+                for i in 0..<min(floats.count, src.count) { floats[i] = Float(src[i]) }
+            } else {
+                let src = raw.bindMemory(to: Float.self)
+                for i in 0..<min(floats.count, src.count) { floats[i] = src[i] }
+            }
+        }
+        if floats.allSatisfy({ $0 == 0 }) { return nil }
+        return FaceEmbedder.normalizeCentered(floats)
+    }
+
+    /// Unit vector (para sa cosine similarity).
+    static func normalize(_ v: [Float]) -> [Float]? {
+        if v.isEmpty { return nil }
+        var sumSq: Float = 0
+        for x in v { sumSq += x * x }
+        let norm = max(sumSq.squareRoot(), 1e-6)
+        return v.map { $0 / norm }
+    }
+
+    /// Alisin ang common component bago gawing unit vector - mas nakakadiskrimina
+    /// para sa Vision feature print.
+    static func normalizeCentered(_ v: [Float]) -> [Float]? {
+        if v.isEmpty { return nil }
+        var mean: Float = 0
+        for x in v { mean += x }
+        mean /= Float(v.count)
+        var centered = v.map { $0 - mean }
+        var sumSq: Float = 0
+        for x in centered { sumSq += x * x }
+        let norm = max(sumSq.squareRoot(), 1e-6)
+        for i in 0..<centered.count { centered[i] /= norm }
+        return centered
     }
 }
 

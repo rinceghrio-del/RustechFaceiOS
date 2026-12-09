@@ -16,6 +16,11 @@ final class GroqMic {
     var language: () -> String = { "tl" }
     var prompt: () -> String = { "" }
     var hangoverFrames: () -> Int = { 26 }
+    /// `"groq"` o `"gemini"` - aling cloud ASR ang gagamitin.
+    var provider: () -> String = { "groq" }
+    /// Gemini API key (libre sa AI Studio).
+    var geminiKey: () -> String = { "" }
+    var geminiModel: () -> String = { "gemini-2.5-flash" }
 
     private let engine = AVAudioEngine()
     private var converter: AVAudioConverter?
@@ -254,6 +259,14 @@ final class GroqMic {
             pendingCount = max(0, pendingCount - 1)
             stateLock.unlock()
         }
+        if provider() == "gemini" {
+            transcribeGemini(pcm)
+        } else {
+            transcribeGroq(pcm)
+        }
+    }
+
+    private func transcribeGroq(_ pcm: [Int16]) {
         let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty { onInfo?("☁ walang Groq API key"); return }
         let t0 = Date()
@@ -314,6 +327,132 @@ final class GroqMic {
             self.onText?(text, ms)
         }.resume()
         _ = sem.wait(timeout: .now() + 20)
+    }
+
+    // MARK: - Gemini ASR
+
+    private func transcribeGemini(_ pcm: [Int16]) {
+        let key = geminiKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty { onInfo?("☁ walang Gemini API key"); return }
+        let t0 = Date()
+        let wav = GroqMic.wav(from: pcm, rate: 16000)
+        let base64 = wav.base64EncodedString()
+
+        var hint = "Transcribe the speech in this audio verbatim. "
+        hint += "The speaker uses Tagalog or Taglish (Filipino). "
+        hint += "Return ONLY the exact transcript, without quotes, labels, or explanation. "
+        hint += "If there is no clear speech, return an empty string."
+        let pr = prompt().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pr.isEmpty { hint += " Known words and commands: \(String(pr.prefix(300)))" }
+
+        let models = [geminiModel(), "gemini-2.0-flash"]
+        attemptGemini(models: models, index: 0, key: key, base64: base64, hint: hint, t0: t0)
+    }
+
+    private func attemptGemini(models: [String], index: Int, key: String,
+                               base64: String, hint: String, t0: Date) {
+        guard index < models.count else {
+            onInfo?("☁ walang available na Gemini model")
+            return
+        }
+        let model = models[index]
+        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")
+        components?.queryItems = [URLQueryItem(name: "key", value: key)]
+        guard let url = components?.url else {
+            onInfo?("☁ maling Gemini URL")
+            return
+        }
+
+        let parts: [[String: Any]] = [
+            ["text": hint],
+            ["inlineData": ["mimeType": "audio/wav", "data": base64]]
+        ]
+        var generation: [String: Any] = ["temperature": 0, "maxOutputTokens": 300]
+        if model.hasPrefix("gemini-2.5") {
+            generation["thinkingConfig"] = ["thinkingBudget": 0]
+        }
+        let body: [String: Any] = [
+            "contents": [["role": "user", "parts": parts]],
+            "generationConfig": generation
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            onInfo?("☁ hindi mabuo ang Gemini request")
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 25
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+
+        let sem = DispatchSemaphore(value: 0)
+        http.dataTask(with: req) { [weak self] data, response, error in
+            defer { sem.signal() }
+            guard let self = self else { return }
+            if let error = error {
+                self.onInfo?("☁ Gemini error: \(error.localizedDescription)")
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let rawData = data ?? Data()
+            let json = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any]
+
+            if code != 200 {
+                let apiMsg = ((json?["error"] as? [String: Any])?["message"] as? String)
+                    ?? (String(data: rawData, encoding: .utf8) ?? "")
+                let lower = apiMsg.lowercased()
+                if (code == 404 || code == 400) && lower.contains("model") && index + 1 < models.count {
+                    self.attemptGemini(models: models, index: index + 1, key: key,
+                                       base64: base64, hint: hint, t0: t0)
+                    return
+                }
+                if code == 429 {
+                    self.blockedUntil = Date().timeIntervalSince1970 + 30
+                    self.onInfo?("☁ rate limit ng Gemini - hintay 30s")
+                } else if code == 401 || code == 403 {
+                    self.onInfo?("☁ hindi tinanggap ang Gemini key (\(code))")
+                } else {
+                    self.onInfo?("☁ Gemini error \(code): \(apiMsg.prefix(100))")
+                }
+                return
+            }
+
+            guard let json = json else {
+                self.onInfo?("☁ hindi maintindihan ang sagot ng Gemini")
+                return
+            }
+            if let feedback = json["promptFeedback"] as? [String: Any],
+               let block = feedback["blockReason"] as? String {
+                self.onInfo?("☁ na-block ng Gemini: \(block)")
+                return
+            }
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let text = GroqMic.cleanGemini(json) ?? ""
+            self.onText?(text, ms)
+        }.resume()
+        _ = sem.wait(timeout: .now() + 25)
+    }
+
+    static func cleanGemini(_ json: [String: Any]) -> String? {
+        guard let cands = json["candidates"] as? [[String: Any]],
+              let content = cands.first?["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else { return nil }
+        var text = parts.compactMap { $0["text"] as? String }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["transcript:", "transcription:", "tagalog:"] {
+            if text.lowercased().hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’ "))
+        if text.count < 2 { return nil }
+        let norm = TextUtil.normalizeHeard(text)
+        for h in hallucinations {
+            if norm == h || (norm.hasPrefix(h + " ") && norm.count < h.count + 12) { return nil }
+        }
+        return text
     }
 
     private static let hallucinations = [
@@ -535,6 +674,9 @@ final class MicManager {
         groq.model = { [weak self] in (self?.settings.groqAccurate ?? false) ? "whisper-large-v3" : "whisper-large-v3-turbo" }
         groq.language = { [weak self] in (self?.settings.isEnglish ?? false) ? "en" : "tl" }
         groq.prompt = { [weak self] in self?.whisperPrompt() ?? "" }
+        groq.provider = { [weak self] in self?.settings.effectiveMicEngine == "gemini" ? "gemini" : "groq" }
+        groq.geminiKey = { [weak self] in self?.settings.geminiKey ?? "" }
+        groq.geminiModel = { "gemini-2.5-flash" }
         groq.hangoverFrames = { [weak self] in
             switch self?.settings.listenSpeed ?? 1 {
             case 0: return 18
@@ -604,10 +746,14 @@ final class MicManager {
         do {
             try configureSession()
             let eng = settings.effectiveMicEngine
-            if eng == "groq" {
+            if eng == "groq" || eng == "gemini" {
                 try groq.start()
-                activeEngine = "groq"
-                onInfo?("engine: Cloud Whisper (\(settings.groqAccurate ? "large-v3" : "turbo"))")
+                activeEngine = eng
+                if eng == "gemini" {
+                    onInfo?("engine: Gemini ASR (gemini-2.5-flash)")
+                } else {
+                    onInfo?("engine: Cloud Whisper (\(settings.groqAccurate ? "large-v3" : "turbo"))")
+                }
             } else {
                 if SFSpeechRecognizer.authorizationStatus() != .authorized {
                     onInfo?("walang Speech permission - Settings > Rustech > Speech Recognition")
