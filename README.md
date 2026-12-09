@@ -1,4 +1,4 @@
-# RUSTECH Face (iOS) — Phase 1 + 2B
+# RUSTECH Face (iOS)
 
 iOS port ng RUSTECH_APP_ESP32 para gawing "mukha" ng robot ang iPhone 8.
 Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang Sideloadly.
@@ -8,9 +8,11 @@ Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang
 - Front camera + Apple Vision face detection -> face tracking: LEFT / RIGHT / FORWARD / BACKWARD / STOP + servo (parehong logic at thresholds ng Android)
 - ESP32 HTTP: `/command?dir=X&servo=N`, `/ping`, `dir=PLAY&track=N` (DFPlayer)
 - Custom voice commands (CommandStore): "||" variants, pinakamahabang trigger ang panalo, may mga default galing sa Android, kasama ang `dfplayer play N`
-- Voice input: Apple Speech (fil-PH, fallback en-PH / en-US)
-- TTS: ElevenLabs na may fallback sa lokal na iOS TTS
-- Voice Log, Settings (IP, ElevenLabs key / voice ID, thresholds, flip L/R, flip servo, ipakita ang camera)
+- Voice input: **Groq Whisper**, **Gemini**, o Apple Speech (auto-pili)
+- Wake word ("Rustech") na may mga katunog at window
+- TTS: lokal na iOS voice (Filipino kung meron)
+- Face enroll / recognition: TensorFlowLite kung naka-link, **Apple Vision feature print** ang fallback
+- Gemini chat, photo capture, Voice Log, at Settings (IP, keys, thresholds, flip, camera, sleep, PIT)
 
 ## Phase 2B — Buong ESP32 protocol (kasama na)
 - **Heartbeat / estado**: `/ping` kada 1s; sinusuri ang `PONG|<STATE>[|PIT=L]` (`MOVING`, `SLEEPING_*`, atbp.) at ang sleep state ng ESP32.
@@ -22,21 +24,24 @@ Naka-build sa GitHub Actions (walang Mac), unsigned `.ipa`, i-sideload gamit ang
 
 ## Tumpak na Tagalog (Groq Whisper o Gemini)
 - Walang Filipino (`fil-PH`) na speech recognizer ang iPhone, kaya kapag lokal lang ang Apple Speech ay English ang pag-intindi nito sa Tagalog (kaya mali-mali ang naririnig).
-- Sa **Settings > Boses**, pumili ng **Speech engine**:
-  - **Groq Whisper** - libreng key sa <https://console.groq.com> (`gsk_...`), `whisper-large-v3` (tumpak) o `turbo` (mabilis).
-  - **Gemini** - libreng key sa <https://aistudio.google.com/apikey> (`AIza...`), `gemini-2.5-flash` (may fallback sa `gemini-2.0-flash`). Ito ang alternatibo kapag hindi gumana ang Groq.
-- I-paste ang key, siguraduhing ON ang **"Tumpak na Tagalog (cloud speech)"**, tapos **"I-restart ang mic"**. Dapat lumabas: `Mic: nakikinig (Gemini, tl)` o `(Groq Whisper, tl)`.
+- Sa **Settings > Mic / Wake Word**, pumili ng **Engine**:
+  - **Auto** - gagamitin ang Groq kung may Groq key, o Gemini kung Gemini lang ang meron.
+  - **Cloud Whisper (Groq)** - libreng key sa <https://console.groq.com> (`gsk_...`), `whisper-large-v3` (tumpak) o `turbo` (mabilis).
+  - **Gemini (libre)** - libreng key sa <https://aistudio.google.com/apikey> (`AIza...`), `gemini-2.5-flash` (may fallback sa `gemini-2.0-flash`). Ito ang alternatibo kapag hindi gumana ang Groq.
+  - **Apple Speech** - offline/local, pero madalas English ang intindi sa Tagalog.
+- I-paste ang key, tapos **"I-restart ang mic"**. Dapat lumabas: `engine: Gemini ASR` o `engine: Cloud Whisper`.
 - May filter laban sa "hallucinations" (`thank you for watching`, atbp.) at sinusuri ang `no_speech_prob` / `avg_logprob` / `compression_ratio` (Groq) o block reason (Gemini).
 - Kailangan ng internet. Habang nakakabit sa SoftAP ng ESP32, gamitin ang **Cellular Data**.
 - Walang bayad ang free tier ng dalawa; walang credit card na kailangan.
 
 ## Import / Export ng Settings
-- **Settings > Backup ng Settings**: kayang i-import ang **eksaktong `.json` na gine-export ng Android app** (`rustech-settings` v1) - ESP32 IP, boses, ElevenLabs/Groq, face ratios, PIT, flip, camera, at lahat ng voice commands.
+- **Settings > 💾 Backup / Restore**: kayang i-import ang **eksaktong `.json` na gine-export ng Android app** (`rustech-settings` v1) - ESP32 IP, ASR provider (Groq/Gemini), keys, wake word, TTS, face ratios, PIT, sleep, flip, at lahat ng voice commands.
 - May export din pabalik sa Android. Opsyonal ang pagsama ng API keys ("Isama ang secrets"); huwag ipamigay ang file kapag kasama ito.
-- Hindi kasama: Gemini/AI, Smart Home/Tuya/IR, Face data, Android-only settings, at ang `expression` ng commands.
+- May **file import/export** at paste-JSON din; compatible pa rin ang lumang JSON export ng iOS app.
+- Hindi kasama: Smart Home/Tuya/IR, face data, ElevenLabs, at Android-only settings (camera mirror, pit track).
 
-## Hindi pa kasama (Phase 2C / 2D)
-Face enroll/recognition + greeting tracks, YOLO / Camera Nav (obstacle), Gemini, head scan, take-a-picture, Vosk offline.
+## Hindi pa kasama
+YOLO / Camera Nav (obstacle), head scan, Vosk offline, Smart Home (Tuya/Broadlink), chess/games, at ElevenLabs/ESP voice. Ang face recognition ay gumagana sa Apple Vision fallback; mas tumpak pa rin ang MobileFaceNet kapag na-link ang TensorFlowLite.
 
 ## Paano i-build
 1. Gumawa ng bagong GitHub repo (hal. `RUSTECH_APP_IOS`). Public para libre ang macOS minutes.
@@ -53,7 +58,7 @@ Face enroll/recognition + greeting tracks, YOLO / Camera Nav (obstacle), Gemini,
 5. 7 days ang bisa — i-refresh gamit ang Sideloadly (o AltStore).
 
 ## Unang takbo
-1. I-allow: Camera, Microphone, Speech Recognition, Local Network.
+1. I-allow: Camera, Microphone, Speech Recognition, Local Network, at Photos (para sa litrato).
 2. Connect ang iPhone sa WiFi ng ESP32 (SoftAP). Kapag tinanong "Use Without Internet Connection?" piliin ang **Use Without Internet**. Naka-ON ang Cellular Data para sa speech at ElevenLabs.
 3. Gear icon (kanang-taas) > IP `192.168.4.1` > **Test Ping**.
 4. Kung baliktad ang liko ng robot: i-toggle ang "Baliktad ang kaliwa/kanan". Kung baliktad ang tingin pataas/pababa: "Baliktad ang taas/baba".

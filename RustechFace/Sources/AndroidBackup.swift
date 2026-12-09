@@ -122,7 +122,7 @@ enum AndroidBackup {
         if let v = string(["wake_aliases"]) { settings.wakeAliases = v; n += 1 }
         if let v = integer(["wake_window_sec"]) { settings.wakeWindowSec = v; n += 1 }
 
-        if let v = string(["mic_engine"]) {
+        if let v = string(["asr_provider", "mic_engine"]) {
             let normalized = (v == "gemini" || v == "groq" || v == "apple") ? v : "auto"
             settings.micEngine = normalized; n += 1
         }
@@ -184,6 +184,8 @@ enum AndroidBackup {
         app["wake_window_sec"] = i(settings.wakeWindowSec)
 
         app["mic_engine"] = s(settings.micEngine)
+        app["asr_provider"] = s(settings.effectiveMicEngine)
+        app["cloud_asr"] = b(settings.effectiveMicEngine != "apple")
         app["groq_accurate"] = b(settings.groqAccurate)
         app["listen_speed"] = i(settings.listenSpeed)
 
@@ -205,7 +207,9 @@ enum AndroidBackup {
         app["too_far_face_ratio"] = f(settings.tooFarRatio)
         app["track_invert_turn"] = b(settings.trackInvertTurn)
         app["voice_invert_turn"] = b(settings.voiceInvertTurn)
+        app["flip_lr"] = b(settings.voiceInvertTurn)
         app["servo_invert"] = b(settings.servoInvert)
+        app["flip_servo"] = b(settings.servoInvert)
         app["voice_move_ms"] = i(settings.voiceMoveMs)
 
         app["sleep_idle_minutes"] = i(settings.sleepIdleMinutes)
