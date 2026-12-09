@@ -19,12 +19,31 @@ final class Settings: ObservableObject {
     /// Agad ipadala ang aksyon kapag narinig na ang buong utos (habang nagsasalita pa),
     /// para hindi na hintayin ang final result ng speech recognition.
     @Published var fastTrigger: Bool { didSet { store.set(fastTrigger, forKey: "fast_trigger") } }
-    /// Gumamit ng cloud speech-to-text (Groq Whisper) para tumpak ang Tagalog.
-    /// Kailangan ng Groq API key. Kapag wala, lokal na Apple speech recognizer pa rin.
+    /// Gumamit ng cloud speech-to-text para tumpak ang Tagalog.
+    /// Kailangan ng API key ng napiling provider. Kapag wala, lokal na Apple
+    /// speech recognizer pa rin.
     @Published var cloudAsr: Bool { didSet { store.set(cloudAsr, forKey: "cloud_asr") } }
-    @Published var groqKey: String { didSet { store.set(groqKey, forKey: "groq_api_key") } }
+    /// Aling cloud engine: `"groq"` (Whisper) o `"gemini"`.
+    @Published var asrProvider: String { didSet { store.set(asrProvider, forKey: "asr_provider") } }
+    @Published var groqKey: String { didSet {
+        store.set(groqKey, forKey: "groq_api_key")
+        if !groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && asrProvider == "gemini" {
+            asrProvider = "groq"
+        }
+    } }
     /// `true` = whisper-large-v3 (tumpak), `false` = whisper-large-v3-turbo (mabilis).
     @Published var groqAccurate: Bool { didSet { store.set(groqAccurate, forKey: "groq_accurate") } }
+    /// Libreng Gemini API key (AI Studio) - alternatibo sa Groq.
+    @Published var geminiKey: String { didSet {
+        store.set(geminiKey, forKey: "gemini_api_key")
+        if !geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && asrProvider == "groq" {
+            asrProvider = "gemini"
+        }
+    } }
     @Published var robotVoice: Bool { didSet { store.set(robotVoice, forKey: "robot_voice") } }
     @Published var showCamera: Bool { didSet { store.set(showCamera, forKey: "show_camera") } }
     @Published var cameraMirrored: Bool { didSet { store.set(cameraMirrored, forKey: "camera_mirrored") } }
@@ -50,7 +69,11 @@ final class Settings: ObservableObject {
         freeTagalogVoice = d.object(forKey: "free_tagalog_voice") as? Bool ?? true
         fastTrigger = d.object(forKey: "fast_trigger") as? Bool ?? true
         cloudAsr = d.object(forKey: "cloud_asr") as? Bool ?? true
-        groqKey = d.string(forKey: "groq_api_key") ?? ""
+        let groq = d.string(forKey: "groq_api_key") ?? ""
+        let gemini = d.string(forKey: "gemini_api_key") ?? ""
+        groqKey = groq
+        geminiKey = gemini
+        asrProvider = d.string(forKey: "asr_provider") ?? ((groq.isEmpty && !gemini.isEmpty) ? "gemini" : "groq")
         groqAccurate = d.object(forKey: "groq_accurate") as? Bool ?? true
         robotVoice = d.object(forKey: "robot_voice") as? Bool ?? false
         showCamera = d.object(forKey: "show_camera") as? Bool ?? false
@@ -66,8 +89,24 @@ final class Settings: ObservableObject {
     }
 
     /// Totoong gumagana ba ang cloud ASR ngayon (naka-ON at may key)?
-    var cloudSpeechActive: Bool {
-        cloudAsr && !groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var cloudSpeechActive: Bool { activeCloudProvider != nil }
+
+    /// `"groq"`, `"gemini"`, o `nil` kapag lokal lang ang gagamitin.
+    var activeCloudProvider: String? {
+        guard cloudAsr else { return nil }
+        let groq = groqKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let gemini = geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch asrProvider {
+        case "gemini":
+            return gemini.isEmpty ? nil : "gemini"
+        case "groq":
+            return groq.isEmpty ? nil : "groq"
+        default:
+            // Hindi kilala ang provider - gamitin ang may key.
+            if !groq.isEmpty { return "groq" }
+            if !gemini.isEmpty { return "gemini" }
+            return nil
+        }
     }
 
     /// "192.168.4.1" -> "http://192.168.4.1"

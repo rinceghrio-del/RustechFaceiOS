@@ -28,6 +28,7 @@ final class SpeechListener {
     private let settings: Settings?
     private let engine = AVAudioEngine()
     private let groq = GroqAsr()
+    private let gemini = GeminiAsr()
 
     // Lokal (Apple Speech)
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -51,6 +52,8 @@ final class SpeechListener {
     /// Naka-capture sa main thread para hindi na basahin ang Settings mula sa audio thread.
     private var cloudModel = "whisper-large-v3"
     private var cloudKey = ""
+    /// `"groq"` o `"gemini"`
+    private var cloudProvider = "groq"
 
     // Shared
     private var generation = 0
@@ -80,7 +83,7 @@ final class SpeechListener {
 
     /// Totoong gumagana ba ang cloud ASR ngayon?
     private var useCloud: Bool {
-        settings?.cloudSpeechActive ?? false
+        settings?.activeCloudProvider != nil
     }
 
     func start() {
@@ -265,12 +268,17 @@ final class SpeechListener {
         heardAnything = false
         taskStartedAt = Date()
         cloudPrompt = promptProvider?() ?? ""
+        cloudProvider = settings?.activeCloudProvider ?? "groq"
         cloudModel = (settings?.groqAccurate ?? true) ? "whisper-large-v3" : "whisper-large-v3-turbo"
-        cloudKey = settings?.groqKey ?? ""
+        if cloudProvider == "gemini" {
+            cloudKey = settings?.geminiKey ?? ""
+        } else {
+            cloudKey = settings?.groqKey ?? ""
+        }
         onUtteranceStart?()
         startEngineIfNeeded()
         startCloudTimers()
-        onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+        onStatus?("Mic: nakikinig (\(cloudProvider == "gemini" ? "Gemini" : "Groq Whisper"), tl)")
     }
 
     private func endCloudUtterance(force: Bool) {
@@ -308,7 +316,7 @@ final class SpeechListener {
                 cloudPreroll = []
                 if !cloudStatusShown {
                     cloudStatusShown = true
-                    DispatchQueue.main.async { [weak self] in self?.onStatus?("🎤 Nakikinig (Whisper)...") }
+                    DispatchQueue.main.async { [weak self] in self?.onStatus?("🎤 Nakikinig...") }
                 }
             }
         } else {
@@ -346,28 +354,36 @@ final class SpeechListener {
         let prompt = cloudPrompt
         let model = cloudModel
         let key = cloudKey
+        let provider = cloudProvider
+        let label = provider == "gemini" ? "Gemini" : "Whisper"
 
-        DispatchQueue.main.async { [weak self] in self?.onStatus?("☁️ Kinikilala (Whisper)...") }
+        DispatchQueue.main.async { [weak self] in self?.onStatus?("☁️ Kinikilala (\(label))...") }
         // Gawin sa background para hindi ma-stall ang audio thread habang binubuo ang WAV/multipart.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            self.groq.transcribe(samples: samples, sampleRate: 16000, apiKey: key, model: model, prompt: prompt) { [weak self] text, message in
+            let done: (String?, String?) -> Void = { [weak self] text, message in
                 guard let self = self else { return }
                 self.lock.lock()
                 self.cloudPending = max(0, self.cloudPending - 1)
                 self.lock.unlock()
+                let idleStatus = "Mic: nakikinig (\(provider == "gemini" ? "Gemini" : "Groq Whisper"), tl)"
                 if let message = message {
                     self.onStatus?("☁️ \(message)")
                 }
                 guard let text = text, !text.isEmpty else {
-                    self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+                    self.onStatus?(idleStatus)
                     return
                 }
-                self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+                self.onStatus?(idleStatus)
                 self.lastText = text
                 self.onPartial?(text)
                 self.onUtterance?(text)
                 self.lastText = ""
+            }
+            if provider == "gemini" {
+                self.gemini.transcribe(samples: samples, sampleRate: 16000, apiKey: key, prompt: prompt, completion: done)
+            } else {
+                self.groq.transcribe(samples: samples, sampleRate: 16000, apiKey: key, model: model, prompt: prompt, completion: done)
             }
         }
     }

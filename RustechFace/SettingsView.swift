@@ -216,15 +216,32 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     Toggle("Mabilis na tugon (agad kapag narinig ang utos)", isOn: $settings.fastTrigger)
-                    Text("Kapag ON, ipinapadala agad ang aksyon (abante, sayaw, hinto, atbp.) habang nagsasalita ka pa - hindi hinihintay ang final na transcript. I-OFF kung may maling trigger. Hindi ito gumagana habang naka-ON ang Groq Whisper (mas tumpak pero hintayin muna ang buong pangungusap).")
+                    Text("Kapag ON, ipinapadala agad ang aksyon (abante, sayaw, hinto, atbp.) habang nagsasalita ka pa - hindi hinihintay ang final na transcript. I-OFF kung may maling trigger. Hindi ito gumagana habang naka-ON ang cloud speech (mas tumpak pero hintayin muna ang buong pangungusap).")
                         .font(.footnote)
                         .foregroundColor(.secondary)
-                    Toggle("Mas tumpak na Tagalog (Groq Whisper)", isOn: $settings.cloudAsr)
-                    SecureField("Groq API key (gsk_...)", text: $settings.groqKey)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-                    Toggle("Whisper large-v3 (mas tumpak, mas mabagal)", isOn: $settings.groqAccurate)
-                    Text("Walang Filipino speech recognition ang iPhone, kaya mali-mali ang Tagalog kapag lokal lang. Kapag may Groq API key (libre sa console.groq.com), ipapadala ang boses sa Whisper (`language=tl`) para tumpak ang Tagalog/Taglish. Kailangan ng internet.")
+                    Toggle("Tumpak na Tagalog (cloud speech)", isOn: $settings.cloudAsr)
+                    Picker("Speech engine", selection: $settings.asrProvider) {
+                        Text("Groq Whisper").tag("groq")
+                        Text("Gemini").tag("gemini")
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+                    if settings.asrProvider == "gemini" {
+                        SecureField("Gemini API key (AIza...)", text: $settings.geminiKey)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                        Text("Libreng key sa aistudio.google.com/apikey (walang credit card). Mas mabilis at madaling gamitin kaysa Groq, pero kailangan ng internet.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        SecureField("Groq API key (gsk_...)", text: $settings.groqKey)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                        Toggle("Whisper large-v3 (mas tumpak, mas mabagal)", isOn: $settings.groqAccurate)
+                        Text("Libreng key sa console.groq.com (walang credit card).")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    Text("Walang Filipino speech recognition ang iPhone, kaya mali-mali ang Tagalog kapag lokal lang. Kapag may key, ipapadala ang boses sa cloud (`tl`) para tumpak ang Tagalog/Taglish. Kailangan ng internet.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     Button("I-restart ang mic (pagkatapos maglagay ng key)") {
@@ -368,6 +385,8 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarItems(trailing: Button("Sara") { presentation.wrappedValue.dismiss() })
+            .onChange(of: settings.asrProvider) { _ in robot.restartListening() }
+            .onChange(of: settings.cloudAsr) { _ in robot.restartListening() }
             .fileImporter(isPresented: $showImporter,
                           allowedContentTypes: [.json, .plainText, .data],
                           allowsMultipleSelection: false) { result in

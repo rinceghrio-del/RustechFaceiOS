@@ -70,6 +70,14 @@ enum SettingsBackup {
 
         if let app = sections["app"] as? [String: Any] {
             report.settingsApplied = applyApp(app, settings: settings)
+            // Kung walang key ang napiling engine pero may key ang isa, gamitin iyon.
+            if settings.activeCloudProvider == nil {
+                if !settings.groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    settings.asrProvider = "groq"
+                } else if !settings.geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    settings.asrProvider = "gemini"
+                }
+            }
         }
         if let cmdSection = sections["commands"] as? [String: Any],
            let raw = cmdSection["custom_commands_json"],
@@ -117,9 +125,11 @@ enum SettingsBackup {
         app["show_camera"] = b(settings.showCamera)
         app["camera_mirrored"] = b(settings.cameraMirrored)
         app["cloud_asr"] = b(settings.cloudAsr)
+        app["asr_provider"] = s(settings.asrProvider)
         app["groq_accurate"] = b(settings.groqAccurate)
         if includeSecrets {
             app["groq_api_key"] = s(settings.groqKey)
+            app["gemini_api_key"] = s(settings.geminiKey)
         }
 
         let cmdArray: [[String: Any]] = commands.commands.map { cmd in
@@ -204,6 +214,8 @@ enum SettingsBackup {
         if let v = boolean(["cloud_asr"]) { settings.cloudAsr = v; count += 1 }
         if let v = string(["groq_api_key"]) { settings.groqKey = v; count += 1 }
         if let v = boolean(["groq_accurate"]) { settings.groqAccurate = v; count += 1 }
+        if let v = string(["gemini_api_key"]) { settings.geminiKey = v; count += 1 }
+        if let v = string(["asr_provider"]) { settings.asrProvider = v; count += 1 }
 
         return count
     }
