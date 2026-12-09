@@ -116,6 +116,11 @@ enum SettingsBackup {
         app["flip_servo"] = b(settings.flipServo)
         app["show_camera"] = b(settings.showCamera)
         app["camera_mirrored"] = b(settings.cameraMirrored)
+        app["cloud_asr"] = b(settings.cloudAsr)
+        app["groq_accurate"] = b(settings.groqAccurate)
+        if includeSecrets {
+            app["groq_api_key"] = s(settings.groqKey)
+        }
 
         let cmdArray: [[String: Any]] = commands.commands.map { cmd in
             ["trigger": cmd.trigger, "reply": cmd.reply, "action": cmd.action] as [String: Any]
@@ -196,6 +201,9 @@ enum SettingsBackup {
         if let v = boolean(["flip_servo"]) { settings.flipServo = v; count += 1 }
         if let v = boolean(["show_camera"]) { settings.showCamera = v; count += 1 }
         if let v = boolean(["camera_mirrored"]) { settings.cameraMirrored = v; count += 1 }
+        if let v = boolean(["cloud_asr"]) { settings.cloudAsr = v; count += 1 }
+        if let v = string(["groq_api_key"]) { settings.groqKey = v; count += 1 }
+        if let v = boolean(["groq_accurate"]) { settings.groqAccurate = v; count += 1 }
 
         return count
     }

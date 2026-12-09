@@ -88,7 +88,7 @@ final class RobotController: ObservableObject {
         camera = CameraService()
         esp = Esp32Client(settings: s)
         speaker = Speaker(settings: s)
-        listener = SpeechListener()
+        listener = SpeechListener(settings: s)
 
         commands.seedDefaultsIfNeeded()
 
@@ -110,6 +110,8 @@ final class RobotController: ObservableObject {
         }
         listener.onUtteranceStart = { [weak self] in self?.partialTriggerFired = false }
         listener.onLevel = { [weak self] level in self?.micLevel = level }
+        // Prompt para sa Whisper: mas tama ang "Rustech" at mga custom na trigger.
+        listener.promptProvider = { [weak self] in self?.whisperPrompt() ?? "" }
     }
 
     // MARK: - Startup
@@ -273,6 +275,28 @@ final class RobotController: ObservableObject {
 
     func speak(_ text: String) {
         speaker.speak(text)
+    }
+
+    /// Hint para sa Whisper: pangalan ng robot at mga trigger ng Mga Utos.
+    private func whisperPrompt() -> String {
+        var parts: [String] = []
+        var seen = Set<String>()
+        for cmd in commands.commands {
+            for variant in cmd.triggerVariants() {
+                let t = variant.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty && t.count <= 40 && seen.insert(t).inserted {
+                    parts.append(t)
+                }
+            }
+        }
+        var prompt = "Rustech robot. Mga utos: " + parts.prefix(40).joined(separator: ", ")
+        if prompt.count > 350 { prompt = String(prompt.prefix(350)) }
+        return prompt
+    }
+
+    /// Kapag binago ang Groq key / cloud ASR sa Settings - agad na magpalit ng engine.
+    func restartListening() {
+        listener.restart()
     }
 
     private func speakingChanged(_ speaking: Bool) {
@@ -478,6 +502,10 @@ final class RobotController: ObservableObject {
     /// (bago pa maghintay ng final result). Malaking bawas sa "delay" ng robot.
     private func handlePartial(_ raw: String) {
         guard settings.fastTrigger else { return }
+        // Sa cloud (Whisper) mode, wala pang text hanggang matapos ang pangungusap,
+        // kaya hindi applicable ang fast trigger - at hindi rin mapagkakatiwalaan
+        // ang lokal na partial para sa Tagalog.
+        guard !settings.cloudSpeechActive else { return }
         let heard = normalize(raw)
         if heard.isEmpty { return }
         guard !partialTriggerFired else { return }

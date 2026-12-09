@@ -216,11 +216,27 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     Toggle("Mabilis na tugon (agad kapag narinig ang utos)", isOn: $settings.fastTrigger)
-                    Text("Kapag ON, ipinapadala agad ang aksyon (abante, sayaw, hinto, atbp.) habang nagsasalita ka pa - hindi hinihintay ang final na transcript. I-OFF kung may maling trigger.")
+                    Text("Kapag ON, ipinapadala agad ang aksyon (abante, sayaw, hinto, atbp.) habang nagsasalita ka pa - hindi hinihintay ang final na transcript. I-OFF kung may maling trigger. Hindi ito gumagana habang naka-ON ang Groq Whisper (mas tumpak pero hintayin muna ang buong pangungusap).")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    Toggle("Mas tumpak na Tagalog (Groq Whisper)", isOn: $settings.cloudAsr)
+                    SecureField("Groq API key (gsk_...)", text: $settings.groqKey)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    Toggle("Whisper large-v3 (mas tumpak, mas mabagal)", isOn: $settings.groqAccurate)
+                    Text("Walang Filipino speech recognition ang iPhone, kaya mali-mali ang Tagalog kapag lokal lang. Kapag may Groq API key (libre sa console.groq.com), ipapadala ang boses sa Whisper (`language=tl`) para tumpak ang Tagalog/Taglish. Kailangan ng internet.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Button("I-restart ang mic (pagkatapos maglagay ng key)") {
+                        robot.restartListening()
+                    }
                     Button("Test boses") {
                         robot.speak("Kumusta! Ako ang RUSTECH robot.")
+                    }
+                    if !robot.micStatus.isEmpty {
+                        Text(robot.micStatus)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                     }
                 }
 
@@ -353,7 +369,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarItems(trailing: Button("Sara") { presentation.wrappedValue.dismiss() })
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.json, .plainText],
+                          allowedContentTypes: [.json, .plainText, .data],
                           allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):

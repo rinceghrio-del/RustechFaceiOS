@@ -19,6 +19,12 @@ final class Settings: ObservableObject {
     /// Agad ipadala ang aksyon kapag narinig na ang buong utos (habang nagsasalita pa),
     /// para hindi na hintayin ang final result ng speech recognition.
     @Published var fastTrigger: Bool { didSet { store.set(fastTrigger, forKey: "fast_trigger") } }
+    /// Gumamit ng cloud speech-to-text (Groq Whisper) para tumpak ang Tagalog.
+    /// Kailangan ng Groq API key. Kapag wala, lokal na Apple speech recognizer pa rin.
+    @Published var cloudAsr: Bool { didSet { store.set(cloudAsr, forKey: "cloud_asr") } }
+    @Published var groqKey: String { didSet { store.set(groqKey, forKey: "groq_api_key") } }
+    /// `true` = whisper-large-v3 (tumpak), `false` = whisper-large-v3-turbo (mabilis).
+    @Published var groqAccurate: Bool { didSet { store.set(groqAccurate, forKey: "groq_accurate") } }
     @Published var robotVoice: Bool { didSet { store.set(robotVoice, forKey: "robot_voice") } }
     @Published var showCamera: Bool { didSet { store.set(showCamera, forKey: "show_camera") } }
     @Published var cameraMirrored: Bool { didSet { store.set(cameraMirrored, forKey: "camera_mirrored") } }
@@ -43,6 +49,9 @@ final class Settings: ObservableObject {
         elevenVoiceId = d.string(forKey: "elevenlabs_voice_id") ?? Settings.defaultVoiceId
         freeTagalogVoice = d.object(forKey: "free_tagalog_voice") as? Bool ?? true
         fastTrigger = d.object(forKey: "fast_trigger") as? Bool ?? true
+        cloudAsr = d.object(forKey: "cloud_asr") as? Bool ?? true
+        groqKey = d.string(forKey: "groq_api_key") ?? ""
+        groqAccurate = d.object(forKey: "groq_accurate") as? Bool ?? true
         robotVoice = d.object(forKey: "robot_voice") as? Bool ?? false
         showCamera = d.object(forKey: "show_camera") as? Bool ?? false
         cameraMirrored = d.object(forKey: "camera_mirrored") as? Bool ?? true // default ng iPhone front camera
@@ -54,6 +63,11 @@ final class Settings: ObservableObject {
         pitEnabled = d.object(forKey: "pit_enabled") as? Bool ?? true
         pitPhrase = d.string(forKey: "pit_phrase") ?? Settings.defaultPitPhrase
         pitTrack = d.object(forKey: "pit_track") as? Int ?? 75
+    }
+
+    /// Totoong gumagana ba ang cloud ASR ngayon (naka-ON at may key)?
+    var cloudSpeechActive: Bool {
+        cloudAsr && !groqKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// "192.168.4.1" -> "http://192.168.4.1"

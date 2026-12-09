@@ -2,8 +2,15 @@ import Foundation
 import Speech
 import AVFoundation
 
-/// Voice input gamit ang Apple Speech framework (fil-PH, fallback en-PH/en-US).
-/// Tuloy-tuloy na nakikinig; kapag natahimik ng ~1.2s, ibibigay ang buong narinig bilang isang "utterance".
+/// Voice input.
+///
+/// Dalawang engine:
+///  - **Cloud (Groq Whisper)** kapag may Groq API key at naka-ON ang `cloudAsr`.
+///    Ito ang tumpak sa Tagalog/Taglish (walang Filipino voice ang Apple).
+///  - **Lokal (Apple Speech)** kung walang key - mabilis pero English ang
+///    pag-intindi sa Tagalog.
+///
+/// Tuloy-tuloy na nakikinig; kapag natahimik, ibinibigay ang narinig bilang isang utterance.
 /// Lahat ng callback ay sa main thread.
 final class SpeechListener {
 
@@ -15,20 +22,42 @@ final class SpeechListener {
     var onLevel: ((Float) -> Void)?
     /// Bagong utterance na binibigkas (bago pa ang partial) - para i-reset ang fast trigger.
     var onUtteranceStart: (() -> Void)?
+    /// Prompt para sa Whisper (mga trigger ng utos) - mas tama ang mga custom na salita.
+    var promptProvider: (() -> String)?
 
+    private let settings: Settings?
     private let engine = AVAudioEngine()
+    private let groq = GroqAsr()
+
+    // Lokal (Apple Speech)
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    /// Kailangang i-retain ang recognizer habang tumatakbo ang task - kung hindi,
-    /// puwedeng mawala ito at tumigil ang partial results.
+    /// Kailangang i-retain ang recognizer habang tumatakbo ang task.
     private var recognizer: SFSpeechRecognizer?
     private let lock = NSLock()
     private var silenceTimer: Timer?
     private var lastText = ""
+
+    // Cloud (Groq Whisper)
+    private var cloudActive = false
+    private var cloudDown: Downsampler?
+    private var cloudSpeech = false
+    private var cloudUtterance: [Int16] = []
+    private var cloudPreroll: [Int16] = []
+    private var cloudSilence = 0
+    private var cloudPending = 0
+    private var cloudStatusShown = false
+    private var cloudPrompt = ""
+    /// Naka-capture sa main thread para hindi na basahin ang Settings mula sa audio thread.
+    private var cloudModel = "whisper-large-v3"
+    private var cloudKey = ""
+
+    // Shared
     private var generation = 0
     private var running = false
     private var paused = false
     private var tapInstalled = false
+    private var tapFormat: AVAudioFormat?
     private var lastLocaleUsed = ""
     private var lastErrorText = ""
     private var retryScheduled = false
@@ -38,14 +67,21 @@ final class SpeechListener {
     private var cycleTimer: Timer?
     private var diagTimer: Timer?
     private var lastLevel = Date.distantPast
-    private var tapFormat: AVAudioFormat?
-    /// Sunod-sunod na sinusubukang audio mode. Iba-iba ang ginagamit ng calls,
-    /// video recording, at voice apps - kaya sinusubukan lahat kung tahimik.
+    /// Sunod-sunod na sinusubukang audio mode.
     private let micModes: [AVAudioSession.Mode] = [.measurement, .videoRecording, .default]
     private var modeIndex = 0
     private var silentTicks = 0
     private var loggedNoTranscript = false
     private var loggedAllModes = false
+
+    init(settings: Settings? = nil) {
+        self.settings = settings
+    }
+
+    /// Totoong gumagana ba ang cloud ASR ngayon?
+    private var useCloud: Bool {
+        settings?.cloudSpeechActive ?? false
+    }
 
     func start() {
         guard !running else { return }
@@ -56,11 +92,20 @@ final class SpeechListener {
         beginListening()
     }
 
+    /// Pagkatapos baguhin ang Groq key sa Settings - agad na magpalit ng engine.
+    func restart() {
+        pause()
+        running = true
+        paused = false
+        beginListening()
+    }
+
     func pause() {
         paused = true
         silenceTimer?.invalidate()
         silenceTimer = nil
         stopTimers()
+        endCloudUtterance(force: true)
         generation += 1
         task?.cancel()
         task = nil
@@ -80,9 +125,27 @@ final class SpeechListener {
         }
     }
 
-    // MARK: - Internals
+    // MARK: - Dispatch
 
-    /// (recognizer, forceOnDevice)
+    private func beginListening() {
+        guard running, !paused else { return }
+
+        if useCloud {
+            // Kung may lokal na task pa, isara bago mag-cloud.
+            task?.cancel()
+            task = nil
+            lock.lock(); request?.endAudio(); request = nil; lock.unlock()
+            startCloudSession()
+            return
+        }
+
+        if cloudActive { endCloudUtterance(force: true) }
+        guard task == nil else { return }
+        beginLocalListening()
+    }
+
+    // MARK: - Lokal (Apple Speech)
+
     private func pickRecognizer() -> (SFSpeechRecognizer, Bool)? {
         for code in ["fil-PH", "en-PH", "en-US"] {
             if let r = SFSpeechRecognizer(locale: Locale(identifier: code)), r.isAvailable {
@@ -93,7 +156,6 @@ final class SpeechListener {
                 return (r, false)
             }
         }
-        // Walang internet (hal. naka-connect sa WiFi ng robot): subukan ang on-device model.
         for code in ["fil-PH", "en-PH", "en-US"] {
             if let r = SFSpeechRecognizer(locale: Locale(identifier: code)),
                r.supportsOnDeviceRecognition {
@@ -108,8 +170,8 @@ final class SpeechListener {
         return nil
     }
 
-    private func beginListening() {
-        guard running, !paused, task == nil else { return }
+    private func beginLocalListening() {
+        guard running, !paused, task == nil, !useCloud else { return }
         guard let picked = pickRecognizer() else {
             onStatus?("Walang speech recognizer (kailangan ng internet?)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.beginListening() }
@@ -154,94 +216,7 @@ final class SpeechListener {
         }
 
         startEngineIfNeeded()
-        startTimers()
-    }
-
-    // MARK: - Timers / diagnostics
-
-    /// Ang Apple speech task ay may limit (~1 minuto) at minsan tumitigil nang tahimik.
-    /// Kaya iniikot natin ito kada 28s kahit walang narinig.
-    private func startTimers() {
-        cycleTimer?.invalidate()
-        diagTimer?.invalidate()
-
-        cycleTimer = Timer.scheduledTimer(withTimeInterval: 28.0, repeats: false) { [weak self] _ in
-            guard let self = self, self.task != nil else { return }
-            self.finishUtterance()
-        }
-
-        diagTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            guard let self = self, self.task != nil else { return }
-            let elapsed = Date().timeIntervalSince(self.taskStartedAt)
-
-            if self.peakLevel < 0.004 {
-                self.silentTicks += 1
-                // ~6s na tahimik: subukan ang susunod na audio mode.
-                if self.silentTicks >= 2 {
-                    if !self.nextMicMode() && !self.loggedAllModes {
-                        self.loggedAllModes = true
-                        let route = AVAudioSession.sharedInstance().currentRoute.inputs
-                            .first.map { $0.portType.rawValue } ?? "wala"
-                        self.onStatus?("Mic: tahimik sa lahat ng mode (\(route)) - hardware/OS issue")
-                    }
-                }
-            } else if !self.heardAnything && elapsed >= 9.0 && !self.loggedNoTranscript {
-                self.loggedNoTranscript = true
-                self.onStatus?(String(format: "Mic: may tunog (%.2f) pero walang transcript", self.peakLevel))
-            }
-        }
-    }
-
-    /// Magpalit ng audio mode at i-restart ang engine/tap. `true` kung may susunod pa.
-    @discardableResult
-    private func nextMicMode() -> Bool {
-        guard modeIndex + 1 < micModes.count else { return false }
-        modeIndex += 1
-        silentTicks = 0
-        let mode = micModes[modeIndex]
-        onStatus?("Mic: tahimik - sinusubukan ang mode \(mode.rawValue)")
-
-        generation += 1
-        task?.cancel()
-        task = nil
-        lock.lock(); request?.endAudio(); request = nil; lock.unlock()
-        lastText = ""
-        onPartial?("")
-        stopEngine()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.beginListening()
-        }
-        return true
-    }
-
-    private func stopTimers() {
-        cycleTimer?.invalidate()
-        cycleTimer = nil
-        diagTimer?.invalidate()
-        diagTimer = nil
-    }
-
-    /// RMS ng buffer (0...1) - para malaman kung may audio talaga.
-    private func updateLevel(_ buffer: AVAudioPCMBuffer) {
-        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return }
-        let frames = Int(buffer.frameLength)
-        let channel = data[0]
-        var peak: Float = 0
-        var i = 0
-        while i < frames {
-            let v = abs(channel[i])
-            if v > peak { peak = v }
-            i += 4
-        }
-        if peak > peakLevel { peakLevel = peak }
-        if peak > 0.004 { silentTicks = 0 }
-        let now = Date()
-        if now.timeIntervalSince(lastLevel) >= 0.1 {
-            lastLevel = now
-            let value = min(1.0, peak * 2.5)
-            DispatchQueue.main.async { [weak self] in self?.onLevel?(value) }
-        }
+        startLocalTimers()
     }
 
     private func armSilenceTimer() {
@@ -262,7 +237,7 @@ final class SpeechListener {
         onPartial?("")
         onLevel?(0)
 
-        generation += 1 // ibasura ang mga susunod na callback ng lumang task
+        generation += 1
         task?.cancel()
         task = nil
         lock.lock(); request?.endAudio(); request = nil; lock.unlock()
@@ -275,10 +250,229 @@ final class SpeechListener {
         }
     }
 
+    // MARK: - Cloud (Groq Whisper)
+
+    private func startCloudSession() {
+        cloudActive = true
+        cloudSpeech = false
+        cloudUtterance = []
+        cloudPreroll = []
+        cloudSilence = 0
+        cloudStatusShown = false
+        cloudDown = nil
+        peakLevel = 0
+        silentTicks = 0
+        heardAnything = false
+        taskStartedAt = Date()
+        cloudPrompt = promptProvider?() ?? ""
+        cloudModel = (settings?.groqAccurate ?? true) ? "whisper-large-v3" : "whisper-large-v3-turbo"
+        cloudKey = settings?.groqKey ?? ""
+        onUtteranceStart?()
+        startEngineIfNeeded()
+        startCloudTimers()
+        onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+    }
+
+    private func endCloudUtterance(force: Bool) {
+        if cloudSpeech || force {
+            cloudSpeech = false
+            cloudUtterance = []
+            cloudPreroll = []
+            cloudSilence = 0
+        }
+        cloudActive = false
+        cloudDown = nil
+    }
+
+    /// Tinatawag mula sa audio thread kapag cloud mode.
+    private func cloudFeed(_ buffer: AVAudioPCMBuffer, peak: Float) {
+        if cloudDown?.inputFormat != buffer.format {
+            cloudDown = Downsampler(input: buffer.format)
+        }
+        guard let samples = cloudDown?.convert(buffer), !samples.isEmpty else { return }
+
+        let startThreshold: Float = 0.030
+        let endThreshold: Float = 0.015
+        let maxSamples = 16000 * 12
+        let prerollMax = 16000 / 3
+
+        if !cloudSpeech {
+            cloudPreroll.append(contentsOf: samples)
+            if cloudPreroll.count > prerollMax {
+                cloudPreroll.removeFirst(cloudPreroll.count - prerollMax)
+            }
+            if peak > startThreshold {
+                cloudSpeech = true
+                cloudSilence = 0
+                cloudUtterance = cloudPreroll
+                cloudPreroll = []
+                if !cloudStatusShown {
+                    cloudStatusShown = true
+                    DispatchQueue.main.async { [weak self] in self?.onStatus?("🎤 Nakikinig (Whisper)...") }
+                }
+            }
+        } else {
+            cloudUtterance.append(contentsOf: samples)
+            if peak < endThreshold {
+                cloudSilence += samples.count
+            } else {
+                cloudSilence = 0
+            }
+            if cloudSilence > 16000 * 6 / 10 || cloudUtterance.count > maxSamples {
+                let audio = cloudUtterance
+                cloudUtterance = []
+                cloudSpeech = false
+                cloudSilence = 0
+                cloudPreroll = []
+                cloudStatusShown = false
+                submitCloudAudio(audio)
+            }
+        }
+    }
+
+    private func submitCloudAudio(_ samples: [Int16]) {
+        guard samples.count >= 16000 / 3 else { return }
+        guard !cloudKey.isEmpty else { return }
+
+        lock.lock()
+        let canSubmit = cloudPending < 3
+        if canSubmit { cloudPending += 1 }
+        lock.unlock()
+        guard canSubmit else {
+            DispatchQueue.main.async { [weak self] in self?.onStatus?("☁️ Masyadong maraming nakapila - nilaktawan") }
+            return
+        }
+
+        let prompt = cloudPrompt
+        let model = cloudModel
+        let key = cloudKey
+
+        DispatchQueue.main.async { [weak self] in self?.onStatus?("☁️ Kinikilala (Whisper)...") }
+        groq.transcribe(samples: samples, sampleRate: 16000, apiKey: key, model: model, prompt: prompt) { [weak self] text, message in
+            guard let self = self else { return }
+            self.lock.lock()
+            self.cloudPending = max(0, self.cloudPending - 1)
+            self.lock.unlock()
+            if let message = message {
+                self.onStatus?("☁️ \(message)")
+            }
+            guard let text = text, !text.isEmpty else {
+                self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+                return
+            }
+            self.onStatus?("Mic: nakikinig (Groq Whisper, tl)")
+            self.lastText = text
+            self.onPartial?(text)
+            self.onUtterance?(text)
+            self.lastText = ""
+        }
+    }
+
+    // MARK: - Timers / diagnostics
+
+    private func startLocalTimers() {
+        stopTimers()
+
+        cycleTimer = Timer.scheduledTimer(withTimeInterval: 28.0, repeats: false) { [weak self] _ in
+            guard let self = self, self.task != nil else { return }
+            self.finishUtterance()
+        }
+
+        diagTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.task != nil else { return }
+            let elapsed = Date().timeIntervalSince(self.taskStartedAt)
+            if self.peakLevel < 0.004 {
+                self.silentTicks += 1
+                if self.silentTicks >= 2 { self.nextMicMode() }
+            } else if !self.heardAnything && elapsed >= 9.0 && !self.loggedNoTranscript {
+                self.loggedNoTranscript = true
+                self.onStatus?(String(format: "Mic: may tunog (%.2f) pero walang transcript", self.peakLevel))
+            }
+        }
+    }
+
+    private func startCloudTimers() {
+        stopTimers()
+        diagTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.cloudActive else { return }
+            if self.peakLevel < 0.004 {
+                self.silentTicks += 1
+                if self.silentTicks >= 2 { self.nextMicMode() }
+            } else {
+                self.silentTicks = 0
+            }
+        }
+    }
+
+    private func stopTimers() {
+        cycleTimer?.invalidate()
+        cycleTimer = nil
+        diagTimer?.invalidate()
+        diagTimer = nil
+    }
+
+    @discardableResult
+    private func updateLevel(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let data = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let frames = Int(buffer.frameLength)
+        let channel = data[0]
+        var peak: Float = 0
+        var i = 0
+        while i < frames {
+            let v = abs(channel[i])
+            if v > peak { peak = v }
+            i += 4
+        }
+        if peak > peakLevel { peakLevel = peak }
+        if peak > 0.004 { silentTicks = 0 }
+        let now = Date()
+        if now.timeIntervalSince(lastLevel) >= 0.1 {
+            lastLevel = now
+            let value = min(1.0, peak * 2.5)
+            DispatchQueue.main.async { [weak self] in self?.onLevel?(value) }
+        }
+        return peak
+    }
+
+    /// Magpalit ng audio mode at i-restart ang engine/tap. `true` kung may susunod pa.
+    @discardableResult
+    private func nextMicMode() -> Bool {
+        guard modeIndex + 1 < micModes.count else {
+            if !loggedAllModes {
+                loggedAllModes = true
+                let route = AVAudioSession.sharedInstance().currentRoute.inputs
+                    .first.map { $0.portType.rawValue } ?? "wala"
+                if useCloud {
+                    onStatus?("☁️ Tahimik ang mic (\(route)) - check permission/hardware")
+                } else {
+                    onStatus?("Mic: tahimik sa lahat ng mode (\(route)) - hardware/OS issue")
+                }
+            }
+            return false
+        }
+        modeIndex += 1
+        silentTicks = 0
+        let mode = micModes[modeIndex]
+        onStatus?("Mic: tahimik - sinusubukan ang mode \(mode.rawValue)")
+
+        generation += 1
+        task?.cancel()
+        task = nil
+        lock.lock(); request?.endAudio(); request = nil; lock.unlock()
+        lastText = ""
+        onPartial?("")
+        endCloudUtterance(force: true)
+        stopEngine()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.beginListening()
+        }
+        return true
+    }
+
+    // MARK: - Audio engine
+
     private func startEngineIfNeeded() {
-        // I-activate ulit ang session: may mga pagkakataon na na-deactivate ito
-        // pagkatapos ng permission dialog / tawag / background, at 0 Hz ang input
-        // format - kaya tahimik na hindi nakikinig ang app.
         let session = AVAudioSession.sharedInstance()
         let mode = micModes[min(modeIndex, micModes.count - 1)]
         try? session.setCategory(.playAndRecord, mode: mode,
@@ -296,8 +490,6 @@ final class SpeechListener {
             return
         }
 
-        // Kapag nagbago ang sample rate (hal. dahil sa TTS/route change), kailangang
-        // i-install ulit ang tap - kung hindi, silent/garbage ang nakukuha.
         if tapInstalled, let old = tapFormat,
            old.sampleRate != format.sampleRate || old.channelCount != format.channelCount {
             if engine.isRunning { engine.stop() }
@@ -308,11 +500,15 @@ final class SpeechListener {
         if !tapInstalled {
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 guard let self = self else { return }
-                self.updateLevel(buffer)
-                self.lock.lock()
-                let req = self.request
-                self.lock.unlock()
-                req?.append(buffer)
+                let peak = self.updateLevel(buffer)
+                if self.cloudActive {
+                    self.cloudFeed(buffer, peak: peak)
+                } else {
+                    self.lock.lock()
+                    let req = self.request
+                    self.lock.unlock()
+                    req?.append(buffer)
+                }
             }
             tapInstalled = true
             tapFormat = format
@@ -329,7 +525,6 @@ final class SpeechListener {
         }
     }
 
-    /// Paulit-ulit na subok hanggang maging handa ang mic (hal. bagong grant ng permission).
     private func retryEngineStart() {
         guard !retryScheduled else { return }
         retryScheduled = true
