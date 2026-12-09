@@ -338,6 +338,24 @@ struct VoiceSettings: View {
                 Text("Para sa Tagalog/Taglish, gumamit ng Cloud Whisper (Groq) o Gemini - parehong libre ang key. Hindi ko na-verify kung may Filipino ang Apple Speech sa device mo - kung wala, English ang gagamitin nito.")
                     .font(.footnote).foregroundColor(.secondary)
             }
+            Section("Test ng mic") {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.18))
+                        Capsule()
+                            .fill(robot.micLevel > 0.02 ? Color.green : Color.orange)
+                            .frame(width: max(4, geo.size.width * CGFloat(min(1, max(0, robot.micLevel * 10)))))
+                    }
+                }
+                .frame(height: 10)
+                Text("Magsalita habang nakabukas ito. Dapat gumalaw ang bar; kapag flat, mic/permission/audio-mode ang problema. Kapag gumagalaw pero walang text, API key o internet ang problema.")
+                    .font(.footnote).foregroundColor(.secondary)
+                Text("Mode: \(robot.mic.micModeName)")
+                    .font(.caption).foregroundColor(.secondary)
+                if !robot.micInfo.isEmpty {
+                    Text(robot.micInfo).font(.caption).foregroundColor(.secondary)
+                }
+            }
             Section("Wika") {
                 Picker("Wika ng robot", selection: $settings.language) {
                     Text("Filipino / Taglish").tag("fil")
@@ -542,6 +560,8 @@ struct DiagnosticsView: View {
                 row("ESP32", robot.esp32Connected ? "konektado (\(robot.espState))" : "hindi konektado")
                 row("Face model", robot.embedder.isReady ? "OK" : robot.embedder.statusNote)
                 row("Mic engine", robot.mic.activeEngine.isEmpty ? "-" : robot.mic.activeEngine)
+                row("Mic mode", robot.mic.micModeName)
+                row("Mic level", String(format: "%.3f", robot.micLevel))
                 row("Mic info", robot.micInfo.isEmpty ? "-" : robot.micInfo)
                 row("TTS voice", robot.speaker.voiceDescription())
                 row("Mga mukha", "\(robot.faces.allNames().count)")

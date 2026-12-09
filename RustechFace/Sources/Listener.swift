@@ -11,6 +11,8 @@ final class GroqMic {
     var onText: ((String, Int) -> Void)?       // text, latency ms
     var onInfo: ((String) -> Void)?
     var onSpeechStart: (() -> Void)?
+    /// Peak level ng mic (0...1) para sa silence/mode detection.
+    var onLevel: ((Float) -> Void)?
     var apiKey: () -> String = { "" }
     var model: () -> String = { "whisper-large-v3-turbo" }
     var language: () -> String = { "tl" }
@@ -37,9 +39,10 @@ final class GroqMic {
     private var onset = 0
     private var hang = 0
     private var loudFrames = 0
-    private var noiseFloor: Float = 60
+    private var noiseFloor: Float = 40
     private var hpX1: Float = 0
     private var hpY1: Float = 0
+    private var lastLevelSent = Date.distantPast
 
     // Cloud queue
     private let http: URLSession
@@ -77,11 +80,17 @@ final class GroqMic {
     func start() throws {
         if running { return }
         let input = engine.inputNode
-        let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0 else {
+        var inFormat = input.outputFormat(forBus: 0)
+        if inFormat.sampleRate <= 0 || inFormat.channelCount == 0 {
+            inFormat = input.inputFormat(forBus: 0)
+        }
+        guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
             throw NSError(domain: "rustech", code: 1, userInfo: [NSLocalizedDescriptionKey: "walang mic input"])
         }
-        converter = AVAudioConverter(from: inFormat, to: outFormat)
+        guard let conv = AVAudioConverter(from: inFormat, to: outFormat) else {
+            throw NSError(domain: "rustech", code: 3, userInfo: [NSLocalizedDescriptionKey: "hindi ma-convert ang mic format"])
+        }
+        converter = conv
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
             self?.handle(buffer: buffer, inRate: inFormat.sampleRate)
@@ -123,6 +132,17 @@ final class GroqMic {
         if n == 0 { return }
         let samples = Array(UnsafeBufferPointer(start: ch[0], count: n))
 
+        // Ipaalam ang peak level para makapagpalit ng audio mode kapag tahimik.
+        if let levelCB = onLevel, Date().timeIntervalSince(lastLevelSent) >= 0.2 {
+            lastLevelSent = Date()
+            var peak: Float = 0
+            for s in samples {
+                let v = abs(Float(s)) / 32767.0
+                if v > peak { peak = v }
+            }
+            DispatchQueue.main.async { levelCB(peak) }
+        }
+
         stateLock.lock()
         if paused {
             stateLock.unlock()
@@ -156,7 +176,7 @@ final class GroqMic {
             sumSq += y * y
         }
         let rms = (sumSq / Float(frame.count)).squareRoot()
-        let threshold = max(110, noiseFloor * 3.5)
+        let threshold = max(90, noiseFloor * 2.5)
         let loud = rms > threshold
 
         if !inSpeech && !loud {
@@ -494,6 +514,7 @@ final class AppleMic {
     var onFinal: (([String]) -> Void)?
     var onPartial: ((String) -> Void)?
     var onInfo: ((String) -> Void)?
+    var onLevel: ((Float) -> Void)?
     var contextual: () -> [String] = { [] }
     var endpointSeconds: () -> Double = { 0.8 }
 
@@ -507,6 +528,7 @@ final class AppleMic {
     private var generation = 0
     private var endpointTimer: Timer?
     private(set) var localeId = ""
+    private var lastLevelSent = Date.distantPast
 
     static func pickLocale(english: Bool) -> Locale {
         let supported = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
@@ -524,7 +546,13 @@ final class AppleMic {
             throw NSError(domain: "rustech", code: 2, userInfo: [NSLocalizedDescriptionKey: "walang speech recognizer"])
         }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
+        var format = input.outputFormat(forBus: 0)
+        if format.sampleRate <= 0 || format.channelCount == 0 {
+            format = input.inputFormat(forBus: 0)
+        }
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "rustech", code: 4, userInfo: [NSLocalizedDescriptionKey: "walang mic input"])
+        }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
             guard let self = self else { return }
@@ -532,6 +560,24 @@ final class AppleMic {
             let req = self.request
             self.lock.unlock()
             req?.append(buffer)
+
+            if let levelCB = self.onLevel, Date().timeIntervalSince(self.lastLevelSent) >= 0.2 {
+                self.lastLevelSent = Date()
+                var peak: Float = 0
+                let n = Int(buffer.frameLength)
+                if let ch = buffer.floatChannelData {
+                    for i in 0..<n {
+                        let v = abs(ch[0][i])
+                        if v > peak { peak = v }
+                    }
+                } else if let ch = buffer.int16ChannelData {
+                    for i in 0..<n {
+                        let v = abs(Float(ch[0][i])) / 32767.0
+                        if v > peak { peak = v }
+                    }
+                }
+                DispatchQueue.main.async { levelCB(peak) }
+            }
         }
         engine.prepare()
         try engine.start()
@@ -658,6 +704,8 @@ final class MicManager {
     var onPartial: ((String) -> Void)?
     var onInfo: ((String) -> Void)?
     var onSpeechStart: (() -> Void)?
+    /// Peak level (0...1) para sa mic test sa Settings.
+    var onLevel: ((Float) -> Void)?
     var whisperPrompt: () -> String = { "" }
     var contextual: () -> [String] = { [] }
 
@@ -665,9 +713,17 @@ final class MicManager {
     private let groq = GroqMic()
     private let apple = AppleMic()
     private(set) var activeEngine = ""
+    var micModeName: String { return currentMode.rawValue }
     private var wantRunning = false
     private var paused = false
     private var retry = 0
+
+    /// Sinusubukang audio modes (kapareho ng dating fix): measurement -> videoRecording -> default.
+    private let micModes: [AVAudioSession.Mode] = [.measurement, .videoRecording, .default]
+    private var modeIndex = 0
+    private var lastLevel: Float = 0
+    private var lastLoudAt = Date()
+    private var silenceTimer: Timer?
 
     init() {
         groq.apiKey = { [weak self] in self?.settings.groqKey ?? "" }
@@ -693,6 +749,7 @@ final class MicManager {
         }
         groq.onInfo = { [weak self] msg in self?.onInfo?(msg) }
         groq.onSpeechStart = { [weak self] in self?.onSpeechStart?() }
+        groq.onLevel = { [weak self] level in self?.handleLevel(level) }
 
         apple.contextual = { [weak self] in self?.contextual() ?? [] }
         apple.endpointSeconds = { [weak self] in
@@ -709,6 +766,7 @@ final class MicManager {
             self.onCandidates?(cands)
         }
         apple.onInfo = { [weak self] m in self?.onInfo?(m) }
+        apple.onLevel = { [weak self] level in self?.handleLevel(level) }
 
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self = self else { return }
@@ -730,14 +788,24 @@ final class MicManager {
         }
     }
 
+    private var currentMode: AVAudioSession.Mode {
+        return micModes[min(modeIndex, micModes.count - 1)]
+    }
+
     private func configureSession() throws {
         let s = AVAudioSession.sharedInstance()
-        try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try s.setCategory(.playAndRecord, mode: currentMode,
+                          options: [.defaultToSpeaker, .allowBluetooth])
         try s.setActive(true, options: [])
     }
 
     func start() {
+        guard AVAudioSession.sharedInstance().recordPermission == .granted else {
+            onInfo?("walang mic permission - Settings > Rustech > Microphone")
+            return
+        }
         wantRunning = true
+        modeIndex = 0
         startEngine()
     }
 
@@ -746,13 +814,14 @@ final class MicManager {
         do {
             try configureSession()
             let eng = settings.effectiveMicEngine
+            let route = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portType.rawValue ?? "wala"
             if eng == "groq" || eng == "gemini" {
                 try groq.start()
                 activeEngine = eng
                 if eng == "gemini" {
-                    onInfo?("engine: Gemini ASR (gemini-2.5-flash)")
+                    onInfo?("engine: Gemini ASR • \(currentMode.rawValue) • mic \(route)")
                 } else {
-                    onInfo?("engine: Cloud Whisper (\(settings.groqAccurate ? "large-v3" : "turbo"))")
+                    onInfo?("engine: Cloud Whisper (\(settings.groqAccurate ? "large-v3" : "turbo")) • \(currentMode.rawValue) • mic \(route)")
                 }
             } else {
                 if SFSpeechRecognizer.authorizationStatus() != .authorized {
@@ -760,22 +829,73 @@ final class MicManager {
                 }
                 try apple.start()
                 activeEngine = "apple"
-                onInfo?("engine: Apple Speech (\(apple.localeId))")
+                onInfo?("engine: Apple Speech (\(apple.localeId)) • \(currentMode.rawValue) • mic \(route)")
             }
+            retry = 0
             if paused { setPaused(true) }
+            startSilenceMonitor()
         } catch {
             activeEngine = ""
+            stopEngines()
             onInfo?("mic error: \(error.localizedDescription)")
-            scheduleRetry()
+            if nextMicMode() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self = self, self.wantRunning else { return }
+                    self.startEngine()
+                }
+            } else {
+                scheduleRetry()
+            }
+        }
+    }
+
+    /// `true` kung may susunod pang audio mode.
+    @discardableResult
+    private func nextMicMode() -> Bool {
+        if modeIndex + 1 < micModes.count {
+            modeIndex += 1
+            onInfo?("mic: sinusubukan ang mode \(currentMode.rawValue)")
+            return true
+        }
+        return false
+    }
+
+    private func handleLevel(_ level: Float) {
+        lastLevel = level
+        if level > 0.01 { lastLoudAt = Date() }
+        onLevel?(level)
+    }
+
+    /// Kapag halos walang tunog sa loob ng 8s, magpalit ng audio mode.
+    private func startSilenceMonitor() {
+        silenceTimer?.invalidate()
+        lastLoudAt = Date()
+        lastLevel = 0
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.wantRunning, !self.paused, !self.activeEngine.isEmpty else { return }
+            if Date().timeIntervalSince(self.lastLoudAt) >= 6.0 {
+                if self.nextMicMode() {
+                    self.startEngine()
+                } else {
+                    self.onInfo?("mic: tahimik sa lahat ng mode - check permission/hardware")
+                    self.silenceTimer?.invalidate()
+                    self.silenceTimer = nil
+                }
+            }
         }
     }
 
     private func scheduleRetry() {
-        if !wantRunning || retry >= 6 { return }
+        if !wantRunning { return }
         retry += 1
-        let delay = Double(retry) * 1.5
+        // Ulit-ulitin hanggang gumana (hal. kapag late nag-init ang audio route).
+        let delay = min(8.0, 1.0 + Double(retry) * 0.75)
+        if retry <= 3 || retry % 5 == 0 {
+            onInfo?("mic retry \(retry) (\(currentMode.rawValue))")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, self.wantRunning else { return }
+            self.modeIndex = 0
             self.startEngine()
         }
     }
@@ -787,18 +907,28 @@ final class MicManager {
 
     func stop() {
         wantRunning = false
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        retry = 0
         stopEngines()
         activeEngine = ""
     }
 
     func restart(reason: String) {
-        guard wantRunning else { return }
+        if !wantRunning {
+            // Hal. binigyan na ng permission sa Settings habang bukas ang app.
+            start()
+            return
+        }
         onInfo?("restart mic (\(reason))")
+        modeIndex = 0
+        retry = 0
         startEngine()
     }
 
     func setPaused(_ p: Bool) {
         paused = p
+        if !p { lastLoudAt = Date() }
         groq.setPaused(p)
         apple.setPaused(p)
     }

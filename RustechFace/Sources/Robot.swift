@@ -25,6 +25,7 @@ final class RobotController: ObservableObject {
     @Published var recognizedName: String? = nil
     @Published var photoPreview: UIImage? = nil
     @Published var micInfo = ""
+    @Published var micLevel: Float = 0
 
     // MARK: - Mga bahagi
     let settings = SettingsStore.shared
@@ -165,8 +166,12 @@ final class RobotController: ObservableObject {
         wireCallbacks()
         MicManager.requestPermissions { [weak self] micOK, speechOK in
             guard let self = self else { return }
-            if !micOK { self.status = "❌ Walang mic permission (Settings > Rustech)" }
-            self.mic.start()
+            if micOK {
+                self.mic.start()
+            } else {
+                self.status = "❌ Walang mic permission (Settings > Rustech > Microphone)"
+                self.micInfo = "mic OFF: pahintulutan ang Microphone sa Settings > Rustech"
+            }
         }
         camera.start()
         if !embedder.isReady { addLog("face model", embedder.statusNote) }
@@ -201,6 +206,9 @@ final class RobotController: ObservableObject {
                 self?.micInfo = msg
                 self?.addLog("Mic", msg)
             }
+        }
+        mic.onLevel = { [weak self] level in
+            onMain { self?.micLevel = level }
         }
         mic.onSpeechStart = { [weak self] in
             onMain {
